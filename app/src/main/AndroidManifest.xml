@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.software.managed_users" android:required="false" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <permission android:name="${applicationId}.permission.IMPORT_WORK_PHOTO" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.IMPORT_WORK_PHOTO" />
+
+    <queries>
+        <package android:name="com.openai.chatgpt" />
+        <package android:name="com.android.vending" />
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.android.webview" />
+        <package android:name="com.google.android.webview" />
+        <package android:name="com.android.chrome" />
+        <package android:name="com.brave.browser" />
+        <package android:name="com.android.settings" />
+        <package android:name="com.mi.globalbrowser" />
+        <package android:name="com.miui.videoplayer" />
+        <package android:name="com.sec.android.app.sbrowser" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.app.action.PROVISION_MANAGED_PROFILE" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.APPLICATION_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".FingerprintApplication"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_fingerprint_phone"
+        android:theme="@style/Theme.Douzhiqi"
+        android:usesCleartextTraffic="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".UpdateActivity"
+            android:exported="false"
+            android:label="@string/update_entry" />
+        <activity
+            android:name=".BackupActivity"
+            android:exported="false"
+            android:label="@string/backup_title" />
+        <activity
+            android:name=".NetworkCheckActivity"
+            android:exported="false"
+            android:label="@string/network_check_title" />
+        <activity
+            android:name=".UdpTransportCheckActivity"
+            android:exported="false"
+            android:label="@string/udp_probe_title" />
+        <activity android:name=".EnvironmentWizardActivity" android:exported="false" />
+        <activity android:name=".PersonalRouteActivity" android:exported="false" />
+        <activity android:name=".PersonalLibraryActivity" android:exported="false" />
+        <activity android:name=".PersonalEnvironmentEditorActivity" android:exported="false" />
+        <activity android:name=".MainActivity$PersonalRouteEditor" android:exported="false" />
+        <activity android:name=".EnvironmentDetailActivity" android:exported="false" />
+        <activity
+            android:name=".PrivateEnvironmentActivity"
+            android:exported="false"
+            android:label="@string/private_environment_title" />
+        <activity
+            android:name=".SignalDiagnosticsActivity"
+            android:exported="false"
+            android:label="@string/signals_title" />
+        <activity
+            android:name=".WebRtcDiagnosticsActivity"
+            android:exported="false"
+            android:label="@string/webrtc_title" />
+        <activity android:name=".EnvironmentMaintenanceActivity" android:exported="false" />
+        <activity android:name=".LaunchGateActivity" android:exported="false" />
+        <activity android:name=".WorkPhotoImportActivity" android:exported="false" />
+        <activity
+            android:name=".WorkPhotoReceiveActivity"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/work_photo_title"
+            android:permission="${applicationId}.permission.IMPORT_WORK_PHOTO">
+            <intent-filter>
+                <action android:name="${applicationId}.action.IMPORT_WORK_PHOTO" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:host="${applicationId}.one-time-work-photo"
+                    android:pathPrefix="/photo/" android:mimeType="application/vnd.douzhiqi-sanduan.photo" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".ClashVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Own work profile always-on VPN tunnel for a configured proxy chain" />
+        </service>
+        <provider
+            android:name=".StagedApkProvider"
+            android:authorities="${applicationId}.verified-updates"
+            android:exported="false"
+            android:grantUriPermissions="false">
+            <grant-uri-permission android:pathPrefix="/apk/" />
+        </provider>
+        <provider
+            android:name=".WorkPhotoImportProvider"
+            android:authorities="${applicationId}.one-time-work-photo"
+            android:exported="false"
+            android:grantUriPermissions="false">
+            <grant-uri-permission android:pathPrefix="/photo/" />
+        </provider>
+        <receiver
+            android:name=".ProfileAdminReceiver"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

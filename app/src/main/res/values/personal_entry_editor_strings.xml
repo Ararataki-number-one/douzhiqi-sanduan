@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="personal_environment_save_apply">保存并应用</string>
+    <string name="personal_environment_edit">编辑网络</string>
+    <string name="personal_environment_network">个人区网络</string>
+</resources>

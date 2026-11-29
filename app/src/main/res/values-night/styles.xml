@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Douzhiqi" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF0D0E12</item>
+        <item name="android:colorAccent">#FFFF8A33</item>
+        <item name="android:colorControlActivated">#FFFF8A33</item>
+        <item name="android:colorControlHighlight">#2BFF8A33</item>
+        <item name="android:textColorHighlight">#40FF8A33</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:alertDialogTheme">@style/Theme.Douzhiqi.Dialog</item>
+        <item name="android:windowAnimationStyle">@style/Douzhiqi.PageAnimations</item>
+    </style>
+
+    <style name="Theme.Douzhiqi.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#FFFF8A33</item>
+        <item name="android:colorControlActivated">#FFFF8A33</item>
+        <item name="android:colorControlHighlight">#2BFF8A33</item>
+        <item name="android:textColorHighlight">#40FF8A33</item>
+        <item name="android:textColorPrimary">#FFF3F4F7</item>
+        <item name="android:textColorSecondary">#FFA6ACB8</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:backgroundDimAmount">0.70</item>
+        <item name="android:windowAnimationStyle">@style/Douzhiqi.ModalAnimations</item>
+    </style>
+</resources>

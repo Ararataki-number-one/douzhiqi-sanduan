@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="github_update_default_repository" translatable="false">Ararataki-number-one/douzhiqi-sanduan</string>
+    <string name="github_update_heading">GitHub 发布</string>
+    <string name="github_update_repository">仓库 · %1$s</string>
+    <string name="github_update_not_configured">尚未配置 GitHub 仓库。</string>
+    <string name="github_update_private">在应用内升级（私有仓库）</string>
+    <string name="github_update_browser">在浏览器打开 GitHub 发布页</string>
+    <string name="github_update_check">检查公开发布</string>
+    <string name="github_update_download">下载并验证 GitHub APK</string>
+    <string name="github_update_settings">配置 GitHub 仓库</string>
+    <string name="github_update_hint">公开仓库可直接检查公开发布，下载并核对 SHA-256、包名与原签名；私有仓库可使用细粒度只读令牌。</string>
+    <string name="github_update_token_guidance">在 GitHub 设置的 Developer settings → Personal access tokens → Fine-grained tokens 中创建令牌。仅选择 %1$s，将 Contents 设为 Read-only。令牌仅用于本次检查和下载，请勿发到聊天。</string>
+    <string name="github_update_token_hint">细粒度个人访问令牌</string>
+    <string name="github_update_token_invalid">请输入 GitHub 细粒度个人访问令牌。</string>
+    <string name="github_update_private_submit">检查、下载并验证 APK</string>
+    <string name="github_update_private_download_failed">无法完成私有发布的检查或下载。请核对令牌的有效期及该仓库的 Contents 只读权限。</string>
+    <string name="github_update_input_hint">owner/repo 或 GitHub 仓库地址</string>
+    <string name="github_update_input_invalid">请输入有效的 owner/repo 或 https://github.com/owner/repo。</string>
+    <string name="github_update_save">保存</string>
+    <string name="github_update_saved">GitHub 仓库已保存。</string>
+    <string name="github_update_save_failed">无法保存 GitHub 仓库，请重试。</string>
+    <string name="github_update_checking">正在读取 GitHub 的公开发布…</string>
+    <string name="github_update_release_found">已找到发布。可以下载并验证 APK。</string>
+    <string name="github_update_release_label">发布标签 · %1$s</string>
+    <string name="github_update_prerelease_label">预发布标签 · %1$s</string>
+    <string name="github_update_no_digest">该发布未提供 APK 的 SHA-256。可在浏览器下载，再使用本地升级入口验证。</string>
+    <string name="github_update_lookup_failed">无法读取公开发布。私有仓库可在浏览器登录后打开发布页。</string>
+    <string name="github_update_downloading">正在处理 GitHub 发布、下载并核对 APK 的 SHA-256、签名和包信息…</string>
+    <string name="github_update_download_failed">GitHub 下载未完成。可在浏览器下载，再使用本地升级入口验证。</string>
+    <string name="github_update_no_browser">当前 Android 资料没有可用的浏览器。</string>
+</resources>

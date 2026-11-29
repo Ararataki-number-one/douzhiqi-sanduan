@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+}
+
+def clashArchive = rootProject.file('.local/clash-engine/libmihomo-android-v0.3.14.aar')
+def clashNativeDirectory = layout.buildDirectory.dir('generated/clash-native-v0.3.14')
+def prepareClashNative = tasks.register('prepareClashNative', Copy) {
+    from({ zipTree(clashArchive) }) {
+        include 'jni/*/libclash.so', 'jni/*/libmihomo-jni.so'
+        includeEmptyDirs = false
+        eachFile { file -> file.path = file.path.substring('jni/'.length()) }
+    }
+    into clashNativeDirectory
+}
+
+android {
+    namespace 'org.fingerprintphone.mvp'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'org.fingerprintphone.mvp'
+        minSdk 30
+        targetSdk 35
+        versionCode 43
+        versionName '0.5.0-dev.33'
+    }
+
+    if (providers.gradleProperty('localDebugKeystore').isPresent()) {
+        signingConfigs {
+            debug {
+                storeFile file(providers.gradleProperty('localDebugKeystore').get())
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled true
+    }
+
+    lint {
+        abortOnError true
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+
+    sourceSets.main.jniLibs.srcDir(clashNativeDirectory)
+}
+
+tasks.named('preBuild').configure { dependsOn prepareClashNative }
+
+dependencies {
+    implementation 'com.wireguard.android:tunnel:1.0.20260102'
+    implementation files(rootProject.file('.local/clash-engine/snakeyaml-2.5.jar'))
+    implementation files(rootProject.file('.local/backup-crypto/bcprov-jdk15to18-1.87.jar'))
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+}

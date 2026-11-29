@@ -1,0 +1,139 @@
+// Rounded SDF, bevel normals and a transparent optical coating.
+// Native workspace pixels enter only through the separate content RenderNode.
+// Adapted from Ararataki-number-one/yuanying-chat (MIT geometric attribution in third-party/ui).
+uniform shader content;
+uniform float2 size;
+uniform float margin;
+uniform float density;
+uniform float radius;
+uniform float press;
+uniform float bend;
+uniform float2 light;
+uniform float2 bump;
+uniform float2 touch;
+uniform float darkTheme;
+uniform float hasBackdrop;
+uniform float opacity;
+
+float square(float value) { return value * value; }
+
+float roundedBox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float surfaceDistance(float2 p) {
+    float2 halfSize = size * 0.5 - float2(4.0 * density);
+    float d = roundedBox(p - size * 0.5, halfSize, radius);
+    float sigma = max(8.0 * density, min(halfSize.y * 1.15, 32.0 * density));
+    float2 near = (p - bump) / sigma;
+    float2 far = (p - (size - bump)) / sigma;
+    return d - bend * density * (3.6 * exp(-dot(near, near)) - 0.7 * exp(-dot(far, far)));
+}
+
+half4 main(float2 coord) {
+    float2 p = coord - float2(margin);
+    float2 halfSize = size * 0.5 - float2(4.0 * density);
+    float d = surfaceDistance(p);
+    float aa = max(0.7, density * 0.28);
+    float cover = 1.0 - smoothstep(-aa, aa, d);
+
+    // Light floating contact + ambient shadow separates the crystal lens without plastic opacity.
+    float shadowD = surfaceDistance(p - float2(0.0, 1.0 * density));
+    float ambientD = roundedBox(p - size * 0.5 - float2(0.0, 2.2 * density), halfSize, radius);
+    float ambient = exp(-square(max(ambientD, 0.0) / (5.8 * density))) * 0.026 * (1.0 - darkTheme);
+    float contactShadow = exp(-max(shadowD, 0.0) / (mix(1.05, 1.8, darkTheme) * density))
+        * mix(0.014, 0.12, darkTheme);
+    float shadow = (ambient + contactShadow) * (1.0 - cover);
+    if (cover < 0.001) return half4(float3(0.0), shadow * opacity);
+
+    float e = max(0.6, density * 0.45);
+    float2 n = float2(surfaceDistance(p + float2(e, 0.0)) - surfaceDistance(p - float2(e, 0.0)),
+                      surfaceDistance(p + float2(0.0, e)) - surfaceDistance(p - float2(0.0, e)));
+    n = length(n) > 0.0001 ? normalize(n) : float2(0.0, -1.0);
+    float bevel = max(2.0 * density, min(mix(3.4, 6.5, darkTheme) * density, min(halfSize.x, halfSize.y) * 0.30));
+    float edge = clamp(1.0 + d / bevel, 0.0, 1.0);
+    float slope = pow(edge, 1.45) * 0.96;
+    float2 face = clamp((p - size * 0.5) / max(halfSize, float2(1.0)), float2(-1.0), float2(1.0));
+    float2 normalXY = n * slope + face * 0.035 * (1.0 - edge);
+    float normalZ = sqrt(max(1.0 - dot(normalXY, normalXY), 0.001));
+    float fresnel = 0.03 + 0.97 * pow(1.0 - normalZ, 5.0);
+
+    float2 lightAxis = normalize(light + float2(0.00001));
+    float key = pow(max(dot(n, lightAxis), 0.0), 5.0);
+    float returnLight = pow(max(dot(n, -lightAxis), 0.0), 5.0) * 0.58;
+    float2 sideAxis = float2(-lightAxis.y, lightAxis.x);
+    float side = pow(abs(dot(n, sideAxis)), 2.4);
+    // Crisp neutral optical silver reflection (never muddy beige or milky opaque plastic).
+    float3 sideReflection = mix(float3(0.90, 0.92, 0.96), float3(0.66, 0.71, 0.78), darkTheme);
+    float3 reflected = mix(float3(0.995, 0.998, 1.0), sideReflection, side * 0.52);
+    reflected = mix(reflected, float3(1.0), clamp(key + returnLight * 0.82, 0.0, 1.0));
+    float reflectance = clamp(fresnel * mix(0.72, 0.42, darkTheme)
+        + pow(edge, 5.0) * (mix(0.015, 0.008, darkTheme) + side * mix(0.044, 0.020, darkTheme)),
+        0.0, mix(0.32, 0.19, darkTheme));
+    float veil = mix(0.14, 0.16, darkTheme);
+    float3 tint = mix(float3(0.996, 0.998, 1.0), float3(0.10, 0.12, 0.16), darkTheme);
+    float a = reflectance + (1.0 - reflectance) * veil;
+    float3 premul = reflectance * reflected + (1.0 - reflectance) * veil * tint;
+
+    // Ultra-narrow neutral silver return inside the rim separates the bright edge from the clear center.
+    float shoulder = exp(-square((d + 1.60 * density) / (0.95 * density)))
+        * (0.008 + side * 0.018 + returnLight * 0.044) * (1.0 - darkTheme);
+    premul = shoulder * float3(0.40, 0.44, 0.50) + (1.0 - shoulder) * premul;
+    a = shoulder + (1.0 - shoulder) * a;
+
+    // Fine continuous optical crystal rim with directional lobes (soft smoked obsidian rim in dark mode).
+    float rim = exp(-square((d + mix(0.52, 0.72, darkTheme) * density)
+        / (mix(0.50, 0.65, darkTheme) * density)));
+    float softLight = exp(-max(-d, 0.0) / (1.75 * density)) * pow(edge, 0.6);
+    float caustic = exp(-square((d + 2.15 * density) / (0.82 * density)));
+    float shine = clamp(rim * (mix(0.24, 0.04, darkTheme)
+        + key * mix(0.56, 0.26, darkTheme) + returnLight * mix(0.40, 0.14, darkTheme))
+        + softLight * (mix(0.008, 0.0, darkTheme) + key * mix(0.07, 0.035, darkTheme) + returnLight * mix(0.04, 0.018, darkTheme))
+        + caustic * returnLight * mix(0.07, 0.03, darkTheme), 0.0, 0.88);
+
+    // Local touch light field and release perimeter crest.
+    float touchRadius = max(14.0 * density, min(halfSize.y * 1.35, 34.0 * density));
+    float2 local = (p - touch) / (touchRadius * (0.72 + press * 0.28));
+    float contact = exp(-dot(local, local));
+    float touchRim = contact * exp(-square((d + 1.1 * density) / (1.25 * density)));
+    float crestRadius = max(10.0 * density, min(halfSize.y * 0.70, 22.0 * density));
+    float2 crestLocal = (p - bump) / crestRadius;
+    float crestContact = exp(-dot(crestLocal, crestLocal));
+    float crest = crestContact * exp(-square((d + 0.8 * density) / (0.9 * density)));
+    float broad = exp(-square((face.x * 0.55 + face.y * 0.8 - lightAxis.x * 0.4) * 1.6));
+    shine = min(0.90, shine + broad * 0.004
+        + press * (contact * 0.085 + touchRim * 0.42 + crest * 0.42));
+    premul = float3(shine) + (1.0 - shine) * premul;
+    a = shine + (1.0 - shine) * a;
+    float glint = press * crestContact
+        * exp(-square((d + 2.7 * density) / (1.9 * density))) * mix(0.14, 0.12, darkTheme);
+    float3 amberGlint = mix(float3(1.0, 0.58, 0.18), float3(1.0, 0.52, 0.16), darkTheme);
+    premul = glint * amberGlint + (1.0 - glint) * premul;
+    a = glint + (1.0 - glint) * a;
+
+    if (hasBackdrop > 0.5) {
+        // Snell refraction with delicate edge dispersion; keep center crystal clear.
+        float3 ray = refract(float3(0.0, 0.0, -1.0), float3(normalXY, normalZ), 1.0 / 1.42);
+        float2 offset = ray.xy / max(-ray.z, 0.05) * (18.0 + press * 6.0) * density;
+        offset -= (p - size * 0.5) * 0.015;
+        float2 lo = float2(1.0);
+        float2 hi = size + float2(margin * 2.0 - 1.0);
+        float2 at = clamp(coord + offset, lo, hi);
+        float2 split = n * pow(edge, 2.8) * (0.22 * density);
+        float3 scene = float3(content.eval(clamp(at + split, lo, hi)).r,
+                              content.eval(at).g,
+                              content.eval(clamp(at - split, lo, hi)).b);
+        float luma = dot(scene, float3(0.2126, 0.7152, 0.0722));
+        scene = mix(float3(luma), scene, 1.035);
+        float backing = (0.055 + 0.075 * square(1.0 - luma))
+            * (1.0 - edge * edge) * (1.0 - darkTheme);
+        scene = mix(scene, tint, backing);
+        premul += (1.0 - a) * scene;
+        a = 1.0;
+    }
+    float surfaceAlpha = a * cover;
+    float finalAlpha = surfaceAlpha + shadow * (1.0 - surfaceAlpha);
+    return half4(clamp(premul * cover, float3(0.0), float3(finalAlpha)) * opacity,
+                 finalAlpha * opacity);
+}

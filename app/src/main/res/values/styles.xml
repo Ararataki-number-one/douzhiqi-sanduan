@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Douzhiqi" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF2F3F6</item>
+        <item name="android:colorAccent">#FFFF6B00</item>
+        <item name="android:colorControlActivated">#FFFF6B00</item>
+        <item name="android:colorControlHighlight">#20FF6B00</item>
+        <item name="android:textColorHighlight">#33FF6B00</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:alertDialogTheme">@style/Theme.Douzhiqi.Dialog</item>
+        <item name="android:windowAnimationStyle">@style/Douzhiqi.PageAnimations</item>
+    </style>
+
+    <style name="Douzhiqi.PageAnimations" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/page_enter_push</item>
+        <item name="android:activityOpenExitAnimation">@anim/page_exit_push</item>
+        <item name="android:activityCloseEnterAnimation">@anim/page_enter_pop</item>
+        <item name="android:activityCloseExitAnimation">@anim/page_exit_pop</item>
+    </style>
+
+    <style name="Douzhiqi.ModalAnimations" parent="@android:style/Animation.Dialog">
+        <item name="android:windowEnterAnimation">@anim/modal_enter</item>
+        <item name="android:windowExitAnimation">@anim/modal_exit</item>
+    </style>
+
+    <style name="Theme.Douzhiqi.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#FFFF6B00</item>
+        <item name="android:colorControlActivated">#FFFF6B00</item>
+        <item name="android:colorControlHighlight">#20FF6B00</item>
+        <item name="android:textColorHighlight">#33FF6B00</item>
+        <item name="android:textColorPrimary">#FF141518</item>
+        <item name="android:textColorSecondary">#FF565B66</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:backgroundDimAmount">0.54</item>
+        <item name="android:windowAnimationStyle">@style/Douzhiqi.ModalAnimations</item>
+    </style>
+</resources>

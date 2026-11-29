@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="personal_entry_picker_title">选择入口</string>
+    <string name="personal_entry_picker_search">按节点名搜索</string>
+    <string name="personal_entry_picker_count">%1$d 个可选入口</string>
+    <string name="personal_entry_picker_empty">没有匹配的入口</string>
+    <string name="personal_entry_picker_confirm">确认入口</string>
+    <string name="personal_entry_picker_current">%1$s\n当前入口</string>
+    <string name="personal_entry_picker_duplicate">%1$s\n%2$s · 第 %3$d 项</string>
+    <string name="personal_entry_picker_legacy">旧版只保存了当前节点，导入订阅后可选择其他入口。</string>
+    <string name="personal_entry_picker_import">导入订阅</string>
+</resources>

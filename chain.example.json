@@ -1,0 +1,25 @@
+{
+  "exampleOnly": true,
+  "profile": "dedicated-work-profile",
+  "targetPackage": "com.openai.chatgpt",
+  "route": {
+    "entry": {
+      "protocol": "WireGuard",
+      "host": "192.0.2.10",
+      "port": 51820
+    },
+    "exit": {
+      "protocol": "SOCKS5",
+      "host": "198.51.100.20",
+      "port": 1080,
+      "configuredAt": "owned-ingress-gateway"
+    },
+    "directFallback": false
+  },
+  "probe": {
+    "url": "https://probe.example.invalid/probe",
+    "expectedEgressIp": "203.0.113.30",
+    "probeOnly": true
+  },
+  "credentialStorage": "DEVICE_LOCAL_ONLY"
+}
