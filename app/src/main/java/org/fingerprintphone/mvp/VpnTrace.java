@@ -8,9 +8,11 @@ import java.util.List;
 
 /** A process-local, bounded trace containing only stages and counters. */
 final class VpnTrace {
-    private static final int MAX_EVENTS = 48;
+    private static final int MAX_EVENTS = 64;
     private final long began = SystemClock.elapsedRealtime();
-    private final ArrayDeque<String> entries = new ArrayDeque<>(MAX_EVENTS);
+    private final ArrayDeque<Entry> entries = new ArrayDeque<>(MAX_EVENTS);
+
+    record Entry(long elapsedMillis, Scope scope, Event event, long networkEpoch, long underlayEpoch) { }
 
     enum Event {
         VERIFY_STARTED, CANDIDATE_STARTING, CANDIDATE_READY, STARTUP_EPOCH_CHANGED,
@@ -30,12 +32,20 @@ final class VpnTrace {
 
     synchronized void add(Event event, Scope scope, long networkEpoch, long underlayEpoch) {
         if (entries.size() == MAX_EVENTS) entries.removeFirst();
-        long offset = SystemClock.elapsedRealtime() - began;
-        entries.addLast(offset + " " + scope.name() + " " + event.name()
-                + " n=" + networkEpoch + " p=" + underlayEpoch);
+        entries.addLast(new Entry(SystemClock.elapsedRealtime(), scope, event, networkEpoch, underlayEpoch));
     }
 
     synchronized List<String> snapshot() {
-        return new ArrayList<>(entries);
+        List<String> lines = new ArrayList<>(entries.size());
+        for (Entry entry : entries) {
+            long offset = entry.elapsedMillis - began;
+            lines.add(offset + " " + entry.scope.name() + " " + entry.event.name()
+                    + " n=" + entry.networkEpoch + " p=" + entry.underlayEpoch);
+        }
+        return lines;
+    }
+
+    synchronized List<Entry> entriesSnapshot() {
+        return List.copyOf(entries);
     }
 }

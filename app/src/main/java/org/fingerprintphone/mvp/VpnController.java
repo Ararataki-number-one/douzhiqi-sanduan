@@ -86,6 +86,7 @@ final class VpnController {
     private final Object healthLock = new Object();
     private final AtomicLong networkEpoch = new AtomicLong();
     private final AtomicLong transportEpoch = new AtomicLong();
+    private final AtomicLong packageScopeVersion = new AtomicLong();
     private volatile Network bestObservedUnderlay;
     private final Set<Network> blockedPhysicalNetworks = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicReference<ProbeProof> launchProof = new AtomicReference<>();
@@ -316,12 +317,14 @@ final class VpnController {
     synchronized void applyPersonalGoogleLogin(boolean enabled) throws Failure {
         if (!PersonalRouteAccess.isAvailable(context)) throw new Failure("请在当前个人资料中配置 Google 登录分流。");
         int googleUid = -1;
+        int storeUid = -1;
         if (enabled) {
             if (!profile.isPersonalRouteProfile() || routeMode() != RouteMode.APP)
                 throw new Failure("请先保存个人区双跳线路。");
             googleUid = PersonalGoogleLogin.trustedUid(context);
             if (googleUid < 0)
                 throw new Failure("当前个人资料中的 Google Play 服务不可用，或没有独立的应用身份。");
+            storeUid = PersonalGoogleLogin.trustedStoreUid(context);
         }
 
         boolean keepFence;
@@ -329,7 +332,7 @@ final class VpnController {
             if (!enabled && !PersonalGoogleLogin.isEnabled()) return;
             if (enabled && isPersonalGoogleLoginReady()) return;
             keepFence = canRecoverPersonalRoute();
-            if (enabled) PersonalGoogleLogin.approve(googleUid);
+            if (enabled) PersonalGoogleLogin.approve(googleUid, storeUid);
             else PersonalGoogleLogin.clear();
             lastPersonalNetworkEvidence = null;
             if (enabled || keepFence) stopForwardingLocked(keepFence);
@@ -534,6 +537,11 @@ final class VpnController {
 
     List<String> recentNetworkEvents() {
         return trace.snapshot();
+    }
+
+    PersonalLoginTrafficCapture.LifecycleState diagnosticLifecycleSnapshot() {
+        return new PersonalLoginTrafficCapture.LifecycleState(
+                runningRouteGeneration, transportEpoch.get(), networkEpoch.get(), trace.entriesSnapshot());
     }
 
     void traceRoute(VpnTrace.Event event) {
@@ -919,8 +927,14 @@ final class VpnController {
 
     boolean isPersonalGoogleLoginReady() {
         RouteLease lease = routeLease;
-        return isPersonalGoogleLoginEnabled() && profile.isPersonalRouteProfile() && lease != null
-                && lease.approvedPackages.contains(PersonalGoogleLogin.PACKAGE) && isCurrentRouteLease(lease);
+        if (!isPersonalGoogleLoginEnabled() || !profile.isPersonalRouteProfile() || lease == null
+                || !PersonalGoogleLogin.matchesCurrentGrant(context)
+                || !lease.approvedPackages.contains(PersonalGoogleLogin.PACKAGE)
+                || !isCurrentRouteLease(lease)) {
+            return false;
+        }
+        return PersonalGoogleLogin.selectedStoreUid(context) < 0
+                || lease.approvedPackages.contains(PersonalGoogleLogin.STORE_PACKAGE);
     }
 
     private boolean isCurrentRouteLease(RouteLease lease) {
@@ -1081,7 +1095,8 @@ final class VpnController {
 
     void onApprovedPackagesChanged(String action, String packageName) {
         if (!profile.canUseConfiguredRoute()) return;
-        boolean googleChanged = PersonalGoogleLogin.PACKAGE.equals(packageName);
+        boolean googleChanged = PersonalGoogleLogin.PACKAGE.equals(packageName)
+                || PersonalGoogleLogin.STORE_PACKAGE.equals(packageName);
         if (packageName != null) {
             if (profile.isPersonalRouteProfile()) {
                 if (!ProfileGate.TARGET_PACKAGE.equals(packageName)
@@ -1091,6 +1106,7 @@ final class VpnController {
                 return;
             }
         }
+        packageScopeVersion.incrementAndGet();
         if (profile.isPersonalRouteProfile() && ClashVpnService.hasPersonalFence()
                 && !ClashVpnService.personalFenceHasTarget(profile.getTargetUid())) {
             // Withdraw the grant before waiting on the worker or tearing down the old UID range.
@@ -1117,7 +1133,7 @@ final class VpnController {
                     return;
                 }
                 if (googleChanged && profile.isPersonalRouteProfile()
-                        && PersonalGoogleLogin.isEnabled() && PersonalGoogleLogin.selectedUid(context) < 0) {
+                        && PersonalGoogleLogin.isEnabled() && !PersonalGoogleLogin.matchesCurrentGrant(context)) {
                     PersonalGoogleLogin.clear();
                 }
                 RouteLease current = routeLease;
@@ -1252,19 +1268,40 @@ final class VpnController {
             if (released.promotion != null) clearPromotionLocked();
             VerifiedNetwork proof = released.proof;
             long now = SystemClock.elapsedRealtime();
-            RouteLease lease = new RouteLease(proof.network, physicalEpoch, released.approvedPackages,
-                    now + VERIFIED_ROUTE_LEASE_MILLIS);
+            RouteLease lease = RouteLease.create(proof.network, physicalEpoch, runningRouteGeneration,
+                    released.approvedPackages, now + VERIFIED_ROUTE_LEASE_MILLIS);
             boolean personal = profile.isPersonalRouteProfile();
             WorkNetworkApps.PersonalScope scope = personal ? WorkNetworkApps.personalScope(context, profile) : null;
             if (personal && (!hasRequiredRouteProtection() || clashBackend == null
                     || !scope.packages().equals(released.approvedPackages) || !clashBackend.personalFenceMatches(scope))) {
                 throw networkChanged(VpnTrace.Event.LEASE_GUARD_REJECTED);
             }
+            PersonalLeaseGuard.ScopeCheck scopeCheck = null;
+            if (personal) {
+                var browser = scope.browser();
+                int googleUid = scope.googleUid();
+                int storeUid = scope.storeUid();
+                scopeCheck = new PersonalLeaseGuard.ScopeCheck(
+                        scope.targetUid(), ProfileGate.TARGET_PACKAGE,
+                        browser == null ? -1 : browser.uid(), browser == null ? null : browser.packageName(),
+                        googleUid, PersonalGoogleLogin.PACKAGE,
+                        storeUid, PersonalGoogleLogin.STORE_PACKAGE,
+                        () -> PersonalGoogleLogin.stillApproved(googleUid, storeUid));
+            }
+            PersonalLeaseGuard guard = new PersonalLeaseGuard(
+                    lease.identity,
+                    () -> {
+                        RouteLease active = routeLease;
+                        return active == null ? null : active.identity;
+                    },
+                    transportEpoch::get,
+                    () -> personalSessionArmed,
+                    scopeCheck,
+                    packageScopeVersion,
+                    uid -> context.getPackageManager().getPackagesForUid(uid));
             routeLease = lease;
             if (clashBackend != null) {
-                clashBackend.allowVerifiedTrafficUntil(lease.expiresAt,
-                        () -> routeLease == lease && transportEpoch.get() == lease.transportEpoch
-                                && (!personal || personalLeaseScopeMatches(scope)));
+                clashBackend.allowVerifiedTrafficUntil(lease.expiresAt, guard::isStillCurrent);
             }
             if (forChatGpt) launchProof.set(new ProbeProof(proof.network, proof.epoch, now));
             if (profile.isPrivateRouteProfile() && clashBackend != null) {
@@ -1279,26 +1316,6 @@ final class VpnController {
                     TimeUnit.MILLISECONDS);
             clearHealthWarning();
             scheduleHealthCheck(HEALTH_INTERVAL_MILLIS);
-        }
-    }
-
-    private boolean personalLeaseScopeMatches(WorkNetworkApps.PersonalScope scope) {
-        var browser = scope.browser();
-        int googleUid = scope.googleUid();
-        return personalSessionArmed && personalLeaseUidMatches(scope.targetUid(), ProfileGate.TARGET_PACKAGE)
-                && (browser == null || personalLeaseUidMatches(browser.uid(), browser.packageName()))
-                && (googleUid < 0 || (PersonalGoogleLogin.stillApproved(googleUid)
-                && personalLeaseUidMatches(googleUid, PersonalGoogleLogin.PACKAGE)));
-    }
-
-    private boolean personalLeaseUidMatches(int uid, String packageName) {
-        try {
-            // Recheck UID ownership only here. Signer and launcher checks belong to lease
-            // promotion and package-change invalidation, not the packet-forwarding path.
-            String[] names = context.getPackageManager().getPackagesForUid(uid);
-            return names != null && names.length == 1 && packageName.equals(names[0]);
-        } catch (RuntimeException unavailable) {
-            return false;
         }
     }
 
@@ -1342,6 +1359,7 @@ final class VpnController {
     }
 
     private void stopForwardingLocked(boolean keepPersonalFence) throws Failure {
+        packageScopeVersion.incrementAndGet();
         invalidateProof();
         clearPromotionLocked();
         traceRoute(VpnTrace.Event.FORWARDING_STOPPED);
@@ -1727,8 +1745,15 @@ final class VpnController {
         }
     }
 
-    private record RouteLease(Network network, long transportEpoch, Set<String> approvedPackages,
-                              long expiresAt) {}
+    private record RouteLease(Network network, long transportEpoch, long routeGeneration,
+                              Set<String> approvedPackages, long expiresAt,
+                              PersonalLeaseGuard.LeaseIdentity identity) {
+        static RouteLease create(Network network, long transportEpoch, long routeGeneration,
+                                 Set<String> approvedPackages, long expiresAt) {
+            return new RouteLease(network, transportEpoch, routeGeneration, approvedPackages, expiresAt,
+                    new PersonalLeaseGuard.LeaseIdentity(network, transportEpoch, routeGeneration, approvedPackages));
+        }
+    }
 
     record EnvironmentCheck(RouteMode routeMode, boolean lockdown, boolean vpnConnected,
                             boolean dnsRequired, boolean dnsResolved, ProbeEndpoint endpoint,

@@ -26,7 +26,11 @@ final class WorkNetworkApps {
     }
 
     static boolean hasTrustedPlayStack(PackageManager packages) {
-        return trustedComponent(packages, STORE, false) && trustedGooglePlayServices(packages);
+        return trustedPlayStore(packages) && trustedGooglePlayServices(packages);
+    }
+
+    static boolean trustedPlayStore(PackageManager packages) {
+        return trustedComponent(packages, STORE, false);
     }
 
     static boolean trustedGooglePlayServices(PackageManager packages) {
@@ -41,7 +45,8 @@ final class WorkNetworkApps {
         return PersonalLoginBrowser.isSupportedPackage(name) && trustedComponent(packages, name, true);
     }
 
-    record PersonalScope(Set<String> packages, int targetUid, PersonalLoginBrowser.Browser browser, int googleUid) {}
+    record PersonalScope(Set<String> packages, int targetUid, PersonalLoginBrowser.Browser browser,
+                         int googleUid, int storeUid) {}
 
     static PersonalScope personalScope(Context context, ProfileGate profile) {
         String manager = context.getPackageName();
@@ -52,10 +57,12 @@ final class WorkNetworkApps {
         }
         var browser = PersonalLoginBrowser.selected(context);
         int googleUid = PersonalGoogleLogin.selectedUid(context);
+        int storeUid = googleUid >= 0 ? PersonalGoogleLogin.selectedStoreUid(context) : -1;
         Set<String> allowed = new LinkedHashSet<>(Set.of(manager, ProfileGate.TARGET_PACKAGE));
         if (browser != null) allowed.add(browser.packageName());
         if (googleUid >= 0) allowed.add(PLAY_SERVICES);
-        return new PersonalScope(Set.copyOf(allowed), targetUid, browser, googleUid);
+        if (storeUid >= 0) allowed.add(STORE);
+        return new PersonalScope(Set.copyOf(allowed), targetUid, browser, googleUid, storeUid);
     }
 
     static Set<String> verifiedAllowlist(Context context, ProfileGate profile) {

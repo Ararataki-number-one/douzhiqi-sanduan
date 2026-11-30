@@ -27,9 +27,10 @@ public final class EntryIpv4RuntimeTest {
     public static void main(String[] args) throws Exception {
         Inet4Address override = (Inet4Address) InetAddress.getByAddress(new byte[]{8, 8, 4, 4});
         proveScopedOverride(override);
+        proveIpv6ExitRetainsDualStack();
         proveIneligibleRoutesReject(override);
         proveRetryPolicy();
-        System.out.println("PASS dev30 runtime: scoped numeric VMess override, original persisted route, unchanged double hop/DNS, and retry policy");
+        System.out.println("PASS dev30 runtime: scoped numeric VMess override, original persisted route, IPv4/IPv6 egress DNS scoping, and retry policy");
     }
 
     private static void proveScopedOverride(Inet4Address override) throws Exception {
@@ -60,11 +61,16 @@ public final class EntryIpv4RuntimeTest {
                 && "fixture-user".equals(exit.getString("username")) && "fixture-pass".equals(exit.getString("password")),
                 "authenticated fixed SOCKS5 definition unchanged");
         var rules = numeric.getJSONArray("rules");
-        check(rules.length() == 3 && "NETWORK,udp,REJECT".equals(rules.get(0))
-                && "DST-PORT,53,REJECT".equals(rules.get(1)) && "MATCH,FP-EXIT".equals(rules.get(2)), "unchanged exit-only rules");
+        check(rules.length() == 4 && "NETWORK,udp,REJECT".equals(rules.get(0))
+                && "DST-PORT,53,REJECT".equals(rules.get(1))
+                && "IP-CIDR6,::/0,REJECT,no-resolve".equals(rules.get(2))
+                && "MATCH,FP-EXIT".equals(rules.get(3)), "IPv4 egress rules must block IPv6 destinations and keep exit-only match");
 
         JSONObject originalDns = baseline.getJSONObject("dns");
         JSONObject runtimeDns = numeric.getJSONObject("dns");
+        check(!runtimeDns.getBoolean("ipv6") && !runtimeDns.has("fake-ip-range6"),
+                "IPv4 egress must disable IPv6 DNS and fake-ip-range6");
+        check(numeric.getBoolean("ipv6"), "top-level ipv6 stays enabled for IPv6 entry nodes");
         JSONObject scoped = originalDns.getJSONObject("proxy-server-nameserver-policy");
         var directResolvers = scoped.getJSONArray(ENTRY_HOST);
         check(!scoped.has(EXIT_HOST) && directResolvers.length() == 2
@@ -90,6 +96,21 @@ public final class EntryIpv4RuntimeTest {
         check(roundTrip.hasSavedEntryList() && roundTrip.availableEntries().size() == 2
                 && ENTRY_HOST.equals(roundTrip.retryableEntryHostname()) && EXIT_IP.equals(roundTrip.exitExpectedIp()),
                 "old domain and expected exit survive storage round trip");
+    }
+
+    private static void proveIpv6ExitRetainsDualStack() throws Exception {
+        List<ClashRoute.Node> entries = ClashRoute.parseNodes("proxies:\n"
+                + vmess("Synthetic V6 Exit", ENTRY_HOST, ", network: tcp, tls: false"));
+        ClashRoute v6Route = ClashRoute.create(entries.get(0), EXIT_HOST, "1080", "fixture-user", "fixture-pass", "2001:db8::33");
+        check(v6Route.supportsIpv6Egress(), "IPv6 expected egress should enable IPv6 mode");
+        JSONObject profile = v6Route.runtimeProfile();
+        JSONObject dns = profile.getJSONObject("dns");
+        check(dns.getBoolean("ipv6") && "fdfe:dcba:9875::1/64".equals(dns.getString("fake-ip-range6")),
+                "IPv6 expected egress must keep dns.ipv6 and fake-ip-range6");
+        var rules = profile.getJSONArray("rules");
+        check(rules.length() == 3 && "NETWORK,udp,REJECT".equals(rules.get(0))
+                && "DST-PORT,53,REJECT".equals(rules.get(1)) && "MATCH,FP-EXIT".equals(rules.get(2)),
+                "IPv6 expected egress must not reject IPv6 destinations");
     }
 
     private static void proveIneligibleRoutesReject(Inet4Address override) throws Exception {

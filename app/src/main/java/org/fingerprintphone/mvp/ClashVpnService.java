@@ -42,6 +42,7 @@ public final class ClashVpnService extends VpnService {
     private static final String CHANNEL = "work_vpn";
     private static final int NOTIFICATION_ID = 42;
     private static final int MTU = 1400;
+    private static final int RELAY_SOCKET_BUFFER_BYTES = 512 * 1024;
     private static final String ADDRESS = "172.19.0.1";
     private static final String ADDRESS6 = "fdfe:dcba:9876::1";
     private static final String DNS = "172.19.0.2";
@@ -59,6 +60,7 @@ public final class ClashVpnService extends VpnService {
     private volatile boolean revoked;
     private boolean coreStarted;
     private boolean restrictedToProbe;
+    private volatile boolean ipv4OnlyExit;
     private volatile VerifiedTunRelay promotionRelay;
 
     static ClashVpnService startRoute(Context context, ClashRoute route, boolean keepForRecovery,
@@ -232,6 +234,7 @@ public final class ClashVpnService extends VpnService {
             }
             // Attach forwarding only after the exact configuration has loaded.
             coreStarted = true;
+            ipv4OnlyExit = !route.supportsIpv6Egress();
             applyRuntimeProfile(core, route.runtimeProfile(sessionAddress));
             if (personalRoute) {
                 attachTun(core, personalFence, true, () -> !revoked && PersonalRouteAccess.isEnabled(this)
@@ -416,12 +419,14 @@ public final class ClashVpnService extends VpnService {
         FileDescriptor a = new FileDescriptor();
         FileDescriptor b = new FileDescriptor();
         Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_DGRAM, 0, a, b);
+        tuneRelaySocket(a);
+        tuneRelaySocket(b);
         try (ParcelFileDescriptor engine = ParcelFileDescriptor.dup(b)) {
             Os.fcntlInt(engine.getFileDescriptor(), OsConstants.F_SETFL, OsConstants.O_NONBLOCK);
             ParcelFileDescriptor pump = ParcelFileDescriptor.dup(a);
             try {
                 promotionRelay = VerifiedTunRelay.start(tunnel, pump, getSystemService(ConnectivityManager.class), addresses,
-                        generation, personalRoute, () -> {
+                        generation, personalRoute, ipv4OnlyExit, () -> {
                     if (failedProtectGeneration.getAndAccumulate(generation, Math::max) < generation) {
                         notifySocketProtectionFailure(generation);
                     }
@@ -433,6 +438,19 @@ public final class ClashVpnService extends VpnService {
             return engine.detachFd();
         } finally {
             try { Os.close(a); } finally { Os.close(b); }
+        }
+    }
+
+    private static void tuneRelaySocket(FileDescriptor fd) {
+        try {
+            Os.setsockoptInt(fd, OsConstants.SOL_SOCKET, OsConstants.SO_SNDBUF, RELAY_SOCKET_BUFFER_BYTES);
+        } catch (ErrnoException | RuntimeException ignored) {
+            // Keep platform defaults when kernel limits reject larger buffers.
+        }
+        try {
+            Os.setsockoptInt(fd, OsConstants.SOL_SOCKET, OsConstants.SO_RCVBUF, RELAY_SOCKET_BUFFER_BYTES);
+        } catch (ErrnoException | RuntimeException ignored) {
+            // Keep platform defaults when kernel limits reject larger buffers.
         }
     }
 

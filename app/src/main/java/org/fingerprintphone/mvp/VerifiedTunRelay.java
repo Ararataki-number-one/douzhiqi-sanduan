@@ -20,6 +20,10 @@ import java.util.function.BooleanSupplier;
 
 /** Mediates the actual Android TUN while the promoted Clash interface is being verified. */
 final class VerifiedTunRelay implements AutoCloseable {
+    private static final int MAX_BURST_PER_FD = 16;
+    private static final int WRITE_RETRY_LIMIT = 4;
+    private static final int WRITE_RETRY_POLL_MILLIS = 5;
+
     private final ParcelFileDescriptor tun;
     private final ParcelFileDescriptor relay;
     private final ConnectivityManager connectivity;
@@ -27,6 +31,7 @@ final class VerifiedTunRelay implements AutoCloseable {
     private final Runnable failed;
     private final long generation;
     private final boolean personal;
+    private final boolean rejectIpv6;
     private final Map<Integer, Long> pendingProbeDns = new HashMap<>();
     private volatile TrafficGrant grant;
     private volatile boolean stopped;
@@ -34,18 +39,19 @@ final class VerifiedTunRelay implements AutoCloseable {
     private VerifiedTunRelay(ParcelFileDescriptor tun, ParcelFileDescriptor relay,
                              ConnectivityManager connectivity, Map<String, InetAddress[]> addresses,
                              long generation, Runnable failed) {
-        this(tun, relay, connectivity, addresses, generation, false, failed);
+        this(tun, relay, connectivity, addresses, generation, false, false, failed);
     }
 
     private VerifiedTunRelay(ParcelFileDescriptor tun, ParcelFileDescriptor relay,
                              ConnectivityManager connectivity, Map<String, InetAddress[]> addresses,
-                             long generation, boolean personal, Runnable failed) {
+                             long generation, boolean personal, boolean rejectIpv6, Runnable failed) {
         this.tun = tun;
         this.relay = relay;
         this.connectivity = connectivity;
         this.probeAddresses = addresses;
         this.generation = generation;
         this.personal = personal;
+        this.rejectIpv6 = rejectIpv6;
         this.failed = failed;
     }
 
@@ -53,18 +59,26 @@ final class VerifiedTunRelay implements AutoCloseable {
                                   ConnectivityManager connectivity, Map<String, InetAddress[]> addresses,
                                   long generation, Runnable failed)
             throws IOException, ErrnoException {
-        return start(tun, relay, connectivity, addresses, generation, false, failed);
+        return start(tun, relay, connectivity, addresses, generation, false, false, failed);
     }
 
     static VerifiedTunRelay start(ParcelFileDescriptor tun, ParcelFileDescriptor relay,
                                   ConnectivityManager connectivity, Map<String, InetAddress[]> addresses,
                                   long generation, boolean personal, Runnable failed)
             throws IOException, ErrnoException {
+        return start(tun, relay, connectivity, addresses, generation, personal, false, failed);
+    }
+
+    static VerifiedTunRelay start(ParcelFileDescriptor tun, ParcelFileDescriptor relay,
+                                  ConnectivityManager connectivity, Map<String, InetAddress[]> addresses,
+                                  long generation, boolean personal, boolean rejectIpv6, Runnable failed)
+            throws IOException, ErrnoException {
         // Caller keeps the original descriptors until construction succeeds.
         ParcelFileDescriptor real = ParcelFileDescriptor.dup(tun.getFileDescriptor());
         try {
             Os.fcntlInt(relay.getFileDescriptor(), OsConstants.F_SETFL, OsConstants.O_NONBLOCK);
-            VerifiedTunRelay result = new VerifiedTunRelay(real, relay, connectivity, addresses, generation, personal, failed);
+            VerifiedTunRelay result = new VerifiedTunRelay(real, relay, connectivity, addresses, generation,
+                    personal, rejectIpv6, failed);
             new Thread(result::pump, "verified-clash-tun").start();
             return result;
         } catch (ErrnoException | RuntimeException | Error error) {
@@ -104,6 +118,8 @@ final class VerifiedTunRelay implements AutoCloseable {
     private void pump() {
         byte[] packet = new byte[65536];
         byte[] dnsReply = new byte[1400];
+        byte[] ipv6Reply = rejectIpv6 ? new byte[Ipv6FastReject.MAX_REPLY_BYTES] : null;
+        StructPollfd[] writePoll = { new StructPollfd() };
         try (ParcelFileDescriptor device = tun; ParcelFileDescriptor engine = relay) {
             StructPollfd[] fds = { reader(device.getFileDescriptor()), reader(engine.getFileDescriptor()) };
             while (!stopped) {
@@ -116,20 +132,63 @@ final class VerifiedTunRelay implements AutoCloseable {
                 for (int i = 0; i < fds.length && !stopped; i++) {
                     if ((fds[i].revents & (OsConstants.POLLERR | OsConstants.POLLHUP | OsConstants.POLLNVAL)) != 0) return;
                     if ((fds[i].revents & OsConstants.POLLIN) == 0) continue;
-                    try {
-                        int count = Os.read(fds[i].fd, packet, 0, packet.length);
-                        if (count <= 0) return;
-                        if (applicationTrafficAllowed() || managerProbe(packet, count, i == 0)
-                                || (personal && personalProofDns(packet, count, dnsReply, i == 0))) {
-                            if (!stopped) Os.write(fds[1-i].fd, packet, 0, count);
-                        } else if (i == 0 && !personal) {
-                            // System DNS sockets can be owned by netd. Answer only the candidate's
-                            // known probe names locally, without forwarding these queries anywhere.
-                            int bytes = ProbeDnsReply.write(packet, count, dnsReply, probeAddresses);
-                            if (bytes > 0 && !stopped) Os.write(fds[0].fd, dnsReply, 0, bytes);
+                    for (int burst = 0; burst < MAX_BURST_PER_FD && !stopped; burst++) {
+                        int count;
+                        try {
+                            count = Os.read(fds[i].fd, packet, 0, packet.length);
+                        } catch (ErrnoException transientError) {
+                            if (transientError.errno == OsConstants.EINTR) continue;
+                            if (transientError.errno == OsConstants.EAGAIN) break;
+                            throw transientError;
                         }
-                    } catch (ErrnoException transientError) {
-                        if (transientError.errno != OsConstants.EAGAIN && transientError.errno != OsConstants.EINTR) throw transientError;
+                        if (count <= 0) return;
+                        boolean outbound = i == 0;
+                        boolean verified = applicationTrafficAllowed();
+                        boolean forwarded = false;
+                        int writeRetries = 0;
+                        boolean writeDropped = false;
+                        boolean ipv6FastRejected = false;
+                        try {
+                            if (outbound && rejectIpv6 && Ipv6FastReject.isIpv6(packet, count)) {
+                                // On an IPv4-verified exit, never forward IPv6 into gVisor. While verified,
+                                // emit an immediate TCP RST / ICMPv6 No Route so dual-stack clients fall back
+                                // to IPv4 without gVisor's SYN-ACK -> ClientHello -> FIN blackhole.
+                                if (verified && !stopped) {
+                                    int replyBytes = Ipv6FastReject.buildReply(packet, count, ipv6Reply);
+                                    if (replyBytes > 0) {
+                                        int written = writePacket(fds[0].fd, ipv6Reply, replyBytes, writePoll);
+                                        if (written >= 0) {
+                                            ipv6FastRejected = true;
+                                            writeRetries = written;
+                                        } else if (!stopped) {
+                                            writeDropped = true;
+                                        }
+                                    } else {
+                                        ipv6FastRejected = true;
+                                    }
+                                }
+                            } else if (verified || managerProbe(packet, count, outbound)
+                                    || (personal && personalProofDns(packet, count, dnsReply, outbound))) {
+                                if (!stopped) {
+                                    int written = writePacket(fds[1 - i].fd, packet, count, writePoll);
+                                    if (written >= 0) {
+                                        forwarded = true;
+                                        writeRetries = written;
+                                    } else if (!stopped) {
+                                        writeDropped = true;
+                                    }
+                                }
+                            } else if (outbound && !personal) {
+                                // System DNS sockets can be owned by netd. Answer only the candidate's
+                                // known probe names locally, without forwarding these queries anywhere.
+                                int bytes = ProbeDnsReply.write(packet, count, dnsReply, probeAddresses);
+                                if (bytes > 0 && !stopped) writePacket(fds[0].fd, dnsReply, bytes, writePoll);
+                            }
+                        } finally {
+                            if (personal) PersonalLoginTrafficCapture.observe(
+                                    connectivity, packet, count, outbound, verified, forwarded,
+                                    writeRetries, writeDropped, ipv6FastRejected);
+                        }
                     }
                 }
             }
@@ -140,6 +199,37 @@ final class VerifiedTunRelay implements AutoCloseable {
             stopped = true;
             if (unexpected) failed.run();
         }
+    }
+
+    private int writePacket(FileDescriptor target, byte[] packet, int count, StructPollfd[] writePoll)
+            throws IOException, ErrnoException {
+        int retries = 0;
+        while (!stopped) {
+            try {
+                return Os.write(target, packet, 0, count) == count ? retries : -1;
+            } catch (ErrnoException transientError) {
+                if (transientError.errno == OsConstants.EINTR) continue;
+                if (transientError.errno != OsConstants.EAGAIN && transientError.errno != OsConstants.ENOBUFS) {
+                    throw transientError;
+                }
+                if (retries >= WRITE_RETRY_LIMIT) return -1;
+                retries++;
+                StructPollfd fd = writePoll[0];
+                fd.fd = target;
+                fd.events = (short) OsConstants.POLLOUT;
+                fd.revents = 0;
+                try {
+                    int ready = Os.poll(writePoll, WRITE_RETRY_POLL_MILLIS);
+                    if (ready > 0 && (fd.revents
+                            & (OsConstants.POLLERR | OsConstants.POLLHUP | OsConstants.POLLNVAL)) != 0) {
+                        return -1;
+                    }
+                } catch (ErrnoException interrupted) {
+                    if (interrupted.errno != OsConstants.EINTR) throw interrupted;
+                }
+            }
+        }
+        return -1;
     }
 
     private boolean managerProbe(byte[] packet, int count, boolean outbound) {

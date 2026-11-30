@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.IDN;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.URI;
@@ -224,6 +225,8 @@ final class ClashRoute {
 
     String exitExpectedIp() { return expectedEgress == null ? "" : expectedEgress.getHostAddress(); }
 
+    boolean supportsIpv6Egress() { return expectedEgress instanceof Inet6Address; }
+
     ClashRoute withEntry(Node newEntry) throws VpnController.Failure {
         Objects.requireNonNull(newEntry);
         if (savedEntries == null) {
@@ -392,25 +395,34 @@ final class ClashRoute {
                 .put("dialer-proxy", ENTRY)
                 .put("udp", false);
         if (!username.isEmpty()) exitProxy.put("username", username).put("password", password);
+        boolean ipv6Egress = supportsIpv6Egress();
         JSONObject dns = new JSONObject()
                 .put("enable", true)
-                .put("ipv6", true)
+                .put("ipv6", ipv6Egress)
                 .put("use-hosts", false)
                 .put("use-system-hosts", false)
                 .put("respect-rules", true)
                 .put("enhanced-mode", "fake-ip")
                 .put("fake-ip-range", "198.18.0.1/16")
-                .put("fake-ip-range6", "fdfe:dcba:9875::1/64")
                 .put("default-nameserver", new JSONArray().put(TUNNELED_DOH))
                 .put("nameserver", new JSONArray().put(TUNNELED_DOH))
                 .put("proxy-server-nameserver", new JSONArray().put(TUNNELED_DOH))
                 .put("fallback", new JSONArray());
+        if (ipv6Egress) {
+            dns.put("fake-ip-range6", "fdfe:dcba:9875::1/64");
+        }
         String entryHost = entryProxy.getString("server");
         if (!InetAddresses.isNumericAddress(entryHost)) {
             // Bootstrap an unresolved entry hostname only. Other DNS uses the chained exit.
             dns.put("proxy-server-nameserver-policy", new JSONObject()
                     .put(entryHost, new JSONArray().put(BOOTSTRAP_DOH).put(SECONDARY_BOOTSTRAP_DOH)));
         }
+        JSONArray rules = new JSONArray().put("NETWORK,udp,REJECT").put("DST-PORT,53,REJECT");
+        if (!ipv6Egress) {
+            // Keep IPv6 destinations off an IPv4-verified exit; VerifiedTunRelay also fast-resets IPv6.
+            rules.put("IP-CIDR6,::/0,REJECT,no-resolve");
+        }
+        rules.put("MATCH," + EXIT);
         return new JSONObject()
                 .put("mode", "rule")
                 .put("ipv6", true)
@@ -422,8 +434,7 @@ final class ClashRoute {
                 .put("clash-for-android", new JSONObject().put("append-system-dns", false))
                 .put("dns", dns)
                 .put("proxies", new JSONArray().put(entryProxy).put(exitProxy))
-                .put("rules", new JSONArray().put("NETWORK,udp,REJECT").put("DST-PORT,53,REJECT")
-                        .put("MATCH," + EXIT));
+                .put("rules", rules);
     }
 
     private static Node readNode(Map<?, ?> raw) throws JSONException {
