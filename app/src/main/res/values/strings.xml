@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">斗之气三段</string>
     <string name="update_entry">版本与更新</string>
+    <string name="environment_update_scope">验证包名和原签名，再由 Android 确认安装。升级后保留已保存的订阅与固定出口。</string>
 </resources>

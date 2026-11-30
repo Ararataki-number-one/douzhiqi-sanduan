@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/** Tab 2 (线路) when top-level in Dock, or child modal resource manager from the route editor. */
 public final class PersonalLibraryActivity extends ProductPage {
     private static final String EXITS = "personalLibraryExits";
     private static final String FILE_NAME = "personalLibraryFileName";
@@ -34,13 +35,20 @@ public final class PersonalLibraryActivity extends ProductPage {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private PersonalNetworkLibrary library;
+    private VpnController vpn;
+    private WorkspaceNav.DockHost dockHost;
+    private boolean topLevel;
     private PersonalNetworkLibrary.Snapshot snapshot;
+    private ActiveRouteSummary activeRoute;
+    private LinearLayout activeRouteHost;
     private TextView status;
     private LinearLayout items;
     private Button add;
     private boolean exitPage;
     private boolean busy;
     private FileRequest pendingFile;
+
+    private record ActiveRouteSummary(String subscription, String entry, String exit, String server) {}
 
     static Intent entriesIntent(Context context) {
         return new Intent(context, PersonalLibraryActivity.class);
@@ -53,15 +61,45 @@ public final class PersonalLibraryActivity extends ProductPage {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (!PersonalRouteAccess.isAvailable(this)) { finish(); return; }
+        topLevel = WorkspaceNav.isTopLevelWorkspace(this);
+        if (topLevel) WorkspaceNav.configureTabTransitions(this);
         library = new PersonalNetworkLibrary(this);
-        exitPage = getIntent().getBooleanExtra(EXITS, false);
+        vpn = ((FingerprintApplication) getApplication()).vpnController();
+        exitPage = state != null ? state.getBoolean(EXITS, false) : getIntent().getBooleanExtra(EXITS, false);
         if (!exitPage && state != null && state.getString(FILE_NAME) != null) {
             pendingFile = new FileRequest(state.getString(FILE_ROW), state.getString(FILE_REVISION),
                     state.getString(FILE_NAME));
         }
-        LinearLayout content = page(getText(exitPage ? R.string.personal_library_exits : R.string.personal_library_entries),
-                exitPage ? "集中管理可复用的固定 SOCKS5 出口服务器。" : "导入或刷新 Clash 订阅与本地节点配置。", true);
-        PersonalNetworkNav.add(this, content, exitPage ? 2 : 1);
+
+        LinearLayout content;
+        if (topLevel) {
+            UiTheme.DockScaffold scaffold = UiTheme.scaffoldWithDock(this, "线路管理",
+                    "配置当前双跳线路，管理入口订阅与固定 SOCKS5 出口。", false);
+            dockHost = new WorkspaceNav.DockHost(this, scaffold, WorkspaceNav.TAB_ROUTES);
+            content = scaffold.content;
+            activeRouteHost = new LinearLayout(this);
+            activeRouteHost.setOrientation(LinearLayout.VERTICAL);
+            content.addView(activeRouteHost, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            content = page(getText(exitPage ? R.string.personal_library_exits : R.string.personal_library_entries),
+                    exitPage ? "集中管理可复用的固定 SOCKS5 出口服务器。" : "导入或刷新 Clash 订阅与本地节点配置。", true);
+        }
+
+        // In-place switcher between 入口订阅 and 固定出口
+        String[] segments = {getString(R.string.personal_library_entries), getString(R.string.personal_library_exits)};
+        LinearLayout segBar = UiTheme.createSegmentedBar(this, content, segments, exitPage ? 1 : 0,
+                new Button[2], next -> {
+                    boolean wantExits = next == 1;
+                    if (wantExits == exitPage || pendingFile != null) return;
+                    exitPage = wantExits;
+                    setNotice(null);
+                    render();
+                });
+        LinearLayout.LayoutParams segLp = (LinearLayout.LayoutParams) segBar.getLayoutParams();
+        segLp.topMargin = 0;
+        segLp.bottomMargin = dp(10);
+        segBar.setLayoutParams(segLp);
+
         add = action(content, getText(exitPage ? R.string.personal_library_add_exit : R.string.personal_library_add_entry),
                 true, () -> { if (!busy && pendingFile == null) { if (exitPage) editExit(null); else editEntry(null); } });
         ((LinearLayout.LayoutParams) add.getLayoutParams()).bottomMargin = dp(10);
@@ -76,11 +114,18 @@ public final class PersonalLibraryActivity extends ProductPage {
 
     @Override protected void onResume() {
         super.onResume();
+        if (dockHost != null) dockHost.onResume();
         if (library != null && pendingFile == null) reload();
+    }
+
+    @Override protected void onPause() {
+        if (dockHost != null) dockHost.onPause();
+        super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putBoolean(EXITS, exitPage);
         if (pendingFile != null) {
             state.putString(FILE_NAME, pendingFile.name());
             state.putString(FILE_ROW, pendingFile.id());
@@ -91,6 +136,11 @@ public final class PersonalLibraryActivity extends ProductPage {
     @Override protected void onDestroy() {
         worker.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override public void finish() {
+        super.finish();
+        if (dockHost != null) WorkspaceNav.applyLegacyTabTransition(this);
     }
 
     private void reload() {
@@ -104,7 +154,45 @@ public final class PersonalLibraryActivity extends ProductPage {
         });
     }
 
+    private ActiveRouteSummary readActiveRoute() {
+        if (!topLevel || vpn == null) return null;
+        try {
+            var saved = vpn.personalRouteForEdit();
+            ClashRoute applied = saved.route();
+            if (applied == null) return null;
+            var binding = saved.binding();
+            return new ActiveRouteSummary(
+                    binding == null ? "原有入口订阅" : binding.subscriptionName(),
+                    applied.entryLabel(),
+                    binding == null ? "SOCKS5" : binding.fixedExitName(),
+                    PersonalEnvironmentEditorActivity.address(applied.exitHost(), applied.exitPort()));
+        } catch (VpnController.Failure | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private void renderActiveRoute() {
+        if (activeRouteHost == null) return;
+        activeRouteHost.removeAllViews();
+        LinearLayout current = card(activeRouteHost);
+        UiTheme.sectionTitle(this, current, "当前双跳线路");
+        if (activeRoute == null) {
+            text(current, "尚未绑定入口节点与固定 SOCKS5 出口。", 13.5f, MUTED);
+        } else {
+            UiTheme.kvRow(this, current, "入口订阅", activeRoute.subscription(), true);
+            UiTheme.kvRow(this, current, "入口节点", activeRoute.entry(), true);
+            UiTheme.tabular(UiTheme.kvRow(this, current, "固定出口",
+                    activeRoute.exit() + " · " + activeRoute.server(), false));
+        }
+        action(current, getText(R.string.personal_environment_edit), activeRoute == null, () ->
+                startActivity(new Intent(this, PersonalEnvironmentEditorActivity.class)))
+                .setEnabled(!busy && pendingFile == null);
+        UiTheme.trimLastBottomMargin(current);
+    }
+
     private void render() {
+        renderActiveRoute();
+        add.setText(getText(exitPage ? R.string.personal_library_add_exit : R.string.personal_library_add_entry));
         add.setEnabled(!busy && pendingFile == null && snapshot != null);
         items.removeAllViews();
         if (snapshot == null) {
@@ -331,20 +419,24 @@ public final class PersonalLibraryActivity extends ProductPage {
         render();
         worker.execute(() -> {
             PersonalNetworkLibrary.Snapshot current = null;
+            ActiveRouteSummary bound = null;
             Notice notice;
             try {
                 notice = work.run();
                 current = library.load();
+                bound = readActiveRoute();
             } catch (VpnController.Failure blocked) {
                 notice = new Notice(blocked.getMessage(), UiTheme.Tone.WARN);
             } catch (RuntimeException unavailable) {
                 notice = new Notice(getString(R.string.personal_library_unavailable), UiTheme.Tone.WARN);
             }
             PersonalNetworkLibrary.Snapshot latest = current;
+            ActiveRouteSummary routeSummary = bound;
             Notice feedback = notice;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (latest != null) snapshot = latest;
+                activeRoute = routeSummary;
                 busy = false;
                 setNotice(feedback);
                 render();

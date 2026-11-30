@@ -142,7 +142,7 @@ public final class PersonalEnvironmentEditorActivity extends PersonalVpnPage {
     }
 
     private void render() {
-        LinearLayout page = page("编辑环境网络", "个人区 · ChatGPT", true);
+        LinearLayout page = page("编辑环境网络", "个人区 · " + PersonalTargetApp.selected(this).label, true);
         LinearLayout form = card(page);
         boolean canEdit = catalog != null && !busy && !waitingForVpn();
         editRow(form, "入口订阅", subscription == null ? "选择订阅" : subscription.name(),

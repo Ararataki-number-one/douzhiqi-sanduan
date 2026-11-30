@@ -63,6 +63,14 @@
             android:name=".PersonalLibraryActivity"
             android:exported="false" />
         <activity
+            android:name=".PersonalCheckActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
+        <activity
+            android:name=".PersonalMaintenanceActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
+        <activity
             android:name=".PersonalEnvironmentEditorActivity"
             android:exported="false" />
         <activity
