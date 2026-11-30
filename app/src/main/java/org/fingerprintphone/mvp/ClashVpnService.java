@@ -21,8 +21,8 @@ import io.github.oviron.libmihomo.TunInterface;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
-import java.net.URI;
 import java.net.InetAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,12 +34,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
-/** The package's privately started TUN backend. The registered always-on service dispatches
- * into VpnController, which chooses the saved backend before opening a network. */
+/** Personal-profile Clash split-TUN VPN backend for a single selected AI app. */
 public final class ClashVpnService extends VpnService {
     private static final Object SERVICE_LOCK = new Object();
     private static final Object SETUP_LOCK = new Object();
-    private static final String CHANNEL = "work_vpn";
+    private static final String CHANNEL = "personal_vpn";
     private static final int NOTIFICATION_ID = 42;
     private static final int MTU = 1400;
     private static final int RELAY_SOCKET_BUFFER_BYTES = 512 * 1024;
@@ -52,25 +51,20 @@ public final class ClashVpnService extends VpnService {
     private volatile boolean routeActive;
     private final AtomicLong failedProtectGeneration = new AtomicLong();
     private volatile long tunGeneration;
-    private volatile boolean privateRoute;
-    private volatile boolean personalRoute;
     private volatile ParcelFileDescriptor personalFence;
     private volatile WorkNetworkApps.PersonalScope personalScope;
-    private volatile boolean retainPrivateForeground;
     private volatile boolean revoked;
     private boolean coreStarted;
-    private boolean restrictedToProbe;
     private volatile boolean ipv4OnlyExit;
     private volatile VerifiedTunRelay promotionRelay;
 
-    static ClashVpnService startRoute(Context context, ClashRoute route, boolean keepForRecovery,
-                                     boolean requirePersonalAlwaysOn) throws Exception {
+    static ClashVpnService startRoute(Context context, ClashRoute route, boolean requirePersonalAlwaysOn)
+            throws Exception {
         ProfileGate profile = new ProfileGate(context);
-        boolean personal = profile.isPersonalRouteProfile() && PersonalRouteAccess.isEnabled(context);
-        if (personal) profile.requireNoPersonalVpnConflict();
-        else if (!PrivateProfileAccess.isEnabled(context) && !profile.isOwnAlwaysOnLockdownEnabled()) {
-            throw new VpnController.Failure("请先启用工作资料的 VPN 断线阻断。");
+        if (!profile.isPersonalRouteProfile() || !PersonalRouteAccess.isEnabled(context)) {
+            throw new VpnController.Failure("请先开启个人模式双跳线路。");
         }
+        profile.requireNoPersonalVpnConflict();
         ClashVpnService service;
         synchronized (SERVICE_LOCK) {
             if (foregroundService == null) {
@@ -79,35 +73,18 @@ public final class ClashVpnService extends VpnService {
             long deadline = SystemClock.elapsedRealtime() + 5_000;
             while (foregroundService == null) {
                 long remaining = deadline - SystemClock.elapsedRealtime();
-                if (remaining <= 0) throw new VpnController.Failure(personal
-                        ? "当前 VPN 代理服务未能启动。" : "工作资料的代理服务未能启动。");
+                if (remaining <= 0) throw new VpnController.Failure("当前 VPN 代理服务未能启动。");
                 SERVICE_LOCK.wait(remaining);
             }
             service = foregroundService;
         }
-        service.establishRoute(route, keepForRecovery, personal, requirePersonalAlwaysOn, null);
+        service.establishRoute(route, requirePersonalAlwaysOn, null);
         return service;
-    }
-
-    static boolean hasPrivateLockdown() {
-        ClashVpnService service;
-        synchronized (SERVICE_LOCK) {
-            service = foregroundService;
-        }
-        return service != null && service.isPrivateLockdown();
-    }
-
-    static void stopIdlePrivateForeground() {
-        ClashVpnService service;
-        synchronized (SERVICE_LOCK) {
-            service = foregroundService;
-        }
-        if (service != null && service.privateRoute) service.releasePrivateForeground();
     }
 
     static boolean hasPersonalFence() {
         synchronized (SERVICE_LOCK) {
-            return foregroundService != null && foregroundService.personalRoute && !foregroundService.revoked
+            return foregroundService != null && !foregroundService.revoked
                     && foregroundService.personalFence != null;
         }
     }
@@ -115,9 +92,8 @@ public final class ClashVpnService extends VpnService {
     static boolean personalFenceHasTarget(int uid) {
         synchronized (SERVICE_LOCK) {
             WorkNetworkApps.PersonalScope scope = foregroundService == null ? null : foregroundService.personalScope;
-            return uid >= 0 && foregroundService != null && foregroundService.personalRoute
-                    && !foregroundService.revoked && foregroundService.personalFence != null
-                    && scope != null && scope.targetUid() == uid;
+            return uid >= 0 && foregroundService != null && !foregroundService.revoked
+                    && foregroundService.personalFence != null && scope != null && scope.targetUid() == uid;
         }
     }
 
@@ -131,7 +107,7 @@ public final class ClashVpnService extends VpnService {
 
     private boolean isPersonalAlwaysOn() {
         try {
-            return personalRoute && !revoked && personalFence != null && isAlwaysOn();
+            return !revoked && personalFence != null && isAlwaysOn();
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -142,7 +118,7 @@ public final class ClashVpnService extends VpnService {
         synchronized (SERVICE_LOCK) {
             service = foregroundService;
         }
-        if (service != null && (service.personalRoute || service.personalFence != null)) {
+        if (service != null) {
             try {
                 service.stopRoute();
             } finally {
@@ -151,43 +127,22 @@ public final class ClashVpnService extends VpnService {
         }
     }
 
-    void retainPrivateForegroundForRecovery() {
-        if (privateRoute && !revoked) retainPrivateForeground = true;
-    }
-
-    private synchronized void releasePrivateForeground() {
-        retainPrivateForeground = false;
-        if (!routeActive) stopSelf();
-    }
-
     private void stopUnlessRecovering() {
-        if (personalRoute && !revoked && personalFence != null && PersonalRouteAccess.isEnabled(this)) return;
-        if (!privateRoute || revoked || !retainPrivateForeground) stopSelf();
-    }
-
-    private boolean isPrivateLockdown() {
-        try {
-            return privateRoute && !revoked && isAlwaysOn() && isLockdownEnabled();
-        } catch (RuntimeException unavailable) {
-            return false;
-        }
+        if (!revoked && personalFence != null && PersonalRouteAccess.isEnabled(this)) return;
+        stopSelf();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        privateRoute = PrivateProfileAccess.isEnabled(this);
-        personalRoute = !privateRoute && new ProfileGate(this).isPersonalRouteProfile()
-                && PersonalRouteAccess.isEnabled(this);
-        int title = privateRoute ? R.string.route_clash_private_notification : R.string.route_clash_notification;
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL,
-                getText(title), NotificationManager.IMPORTANCE_LOW));
+                "斗之气三段 · 个人应用 VPN", NotificationManager.IMPORTANCE_LOW));
         startForeground(NOTIFICATION_ID, new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_fingerprint_phone)
-                .setContentTitle(personalRoute ? "斗之气三段 · 个人应用 VPN" : getText(title))
+                .setContentTitle("斗之气三段 · 个人应用 VPN")
                 .setOngoing(true)
                 .build());
-        if (!personalRoute && !privateRoute && !new ProfileGate(this).isOwnAlwaysOnLockdownEnabled()) {
+        if (!PersonalRouteAccess.isEnabled(this)) {
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -198,11 +153,9 @@ public final class ClashVpnService extends VpnService {
         return START_NOT_STICKY;
     }
 
-    private synchronized void establishRoute(ClashRoute route, boolean keepForRecovery, boolean personal,
-                                             boolean requirePersonalAlwaysOn, java.net.Inet4Address sessionAddress) throws Exception {
+    private synchronized void establishRoute(ClashRoute route, boolean requirePersonalAlwaysOn,
+                                             java.net.Inet4Address sessionAddress) throws Exception {
         if (revoked) throw new VpnController.Failure("Android 已撤销当前 VPN 授权。");
-        if (personal != personalRoute) throw new VpnController.Failure("当前资料的 VPN 类型已变化。");
-        if (keepForRecovery) retainPrivateForegroundForRecovery();
         if (routeActive) return;
         synchronized (SETUP_LOCK) {
             if (setupInProgress()) {
@@ -210,42 +163,23 @@ public final class ClashVpnService extends VpnService {
             }
         }
         Clash core = Clash.INSTANCE;
-        Set<String> candidateApps = Set.of(getPackageName());
-        ParcelFileDescriptor candidate = null;
         try {
-            if (personalRoute) {
-                ensurePersonalFence();
-                if (requirePersonalAlwaysOn && !isPersonalAlwaysOn()) {
-                    closePersonalFence();
-                    throw new VpnController.Failure("Android 未确认本应用是当前个人资料的始终开启 VPN，需要手动启动。");
-                }
-            } else if (privateRoute) {
-                if (!keepForRecovery && prepare(this) != null) {
-                    throw new VpnController.Failure("请先授予私密空间 VPN 权限。");
-                }
-                // Android may only report these flags when the VPN agent exists. Keep the
-                // manager-only TUN inert until the platform confirms lockdown.
-                candidate = openTun(candidateApps);
-                awaitPrivateLockdown();
+            ensurePersonalFence();
+            if (requirePersonalAlwaysOn && !isPersonalAlwaysOn()) {
+                closePersonalFence();
+                throw new VpnController.Failure("Android 未确认本应用是当前个人资料的始终开启 VPN，需要手动启动。");
             }
             core.load();
             if (!core.isLoaded()) {
                 throw new VpnController.Failure("此设备的处理器架构不支持 Clash 线路引擎。");
             }
-            // Attach forwarding only after the exact configuration has loaded.
             coreStarted = true;
             ipv4OnlyExit = !route.supportsIpv6Egress();
             applyRuntimeProfile(core, route.runtimeProfile(sessionAddress));
-            if (personalRoute) {
-                attachTun(core, personalFence, true, () -> !revoked && PersonalRouteAccess.isEnabled(this)
-                                && (!requirePersonalAlwaysOn || isPersonalAlwaysOn()),
-                        Map.of("api.ipify.org", new InetAddress[0], "api6.ipify.org", new InetAddress[0],
-                                "checkip.amazonaws.com", new InetAddress[0]));
-            } else if (candidate != null) {
-                attachTun(core, candidate, true, () -> true, null);
-            } else {
-                establishTun(core, candidateApps, true, () -> true, null);
-            }
+            attachTun(core, personalFence, () -> !revoked && PersonalRouteAccess.isEnabled(this)
+                            && (!requirePersonalAlwaysOn || isPersonalAlwaysOn()),
+                    Map.of("api.ipify.org", new InetAddress[0], "api6.ipify.org", new InetAddress[0],
+                            "checkip.amazonaws.com", new InetAddress[0]));
         } catch (Exception | LinkageError failure) {
             try {
                 closeCore();
@@ -253,8 +187,6 @@ public final class ClashVpnService extends VpnService {
                 stopUnlessRecovering();
             }
             throw failure;
-        } finally {
-            if (candidate != null) candidate.close();
         }
     }
 
@@ -268,8 +200,6 @@ public final class ClashVpnService extends VpnService {
         if (personalFenceMatches(scope) && capabilities != null
                 && capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)
                 && capabilities.getOwnerUid() == android.os.Process.myUid()) return;
-        // Builder checks Android's prepared owner without changing it. Keep the original
-        // fd over core failures so this UID stays in the split VPN while it is paused.
         ParcelFileDescriptor next = openTun(scope.packages());
         ParcelFileDescriptor previous = personalFence;
         personalFence = next;
@@ -278,7 +208,7 @@ public final class ClashVpnService extends VpnService {
     }
 
     synchronized boolean personalFenceMatches(WorkNetworkApps.PersonalScope scope) {
-        return personalRoute && !revoked && personalFence != null && scope.equals(personalScope);
+        return !revoked && personalFence != null && scope.equals(personalScope);
     }
 
     synchronized void pausePersonalForwarding() {
@@ -286,7 +216,7 @@ public final class ClashVpnService extends VpnService {
     }
 
     synchronized boolean isGatedPersonalCandidate() {
-        return personalRoute && isRouteActive() && restrictedToProbe && personalFence != null;
+        return isRouteActive() && personalFence != null;
     }
 
     /** Replace the candidate engine on the same inert split TUN; do not issue a traffic grant. */
@@ -295,49 +225,11 @@ public final class ClashVpnService extends VpnService {
         if (!isGatedPersonalCandidate() || !PersonalRouteAccess.isEnabled(this) || route.retryableEntryHostname() == null)
             throw new VpnController.Failure("线路已变化，请重新连接。");
         closeCore();
-        establishRoute(route, false, true, systemAlwaysOn, address);
-    }
-
-    synchronized void promoteVerifiedRoute(Set<String> allowedApps, BooleanSupplier authorizationCurrent,
-                                           Map<String, InetAddress[]> probeAddresses) throws Exception {
-        if (!isRouteActive() || !restrictedToProbe || !authorizationCurrent.getAsBoolean()
-                || (privateRoute && !isPrivateLockdown())) {
-            throw new VpnController.Failure("验收线路已变化，工作应用保持断网。");
-        }
-        Clash core = Clash.INSTANCE;
-        routeActive = false;
-        try {
-            // Android enforces the same package's lockdown while the restricted interface
-            // closes. The second interface uses the unchanged, already-verified core config.
-            core.stopTun();
-            trace(VpnTrace.Event.PROMOTION_TUN_CLOSED);
-            establishTun(core, allowedApps, false, authorizationCurrent, probeAddresses);
-        } catch (Exception | LinkageError blocked) {
-            try {
-                closeCore();
-            } finally {
-                stopUnlessRecovering();
-            }
-            throw blocked;
-        }
-    }
-
-    private void establishTun(Clash core, Set<String> allowedApps, boolean probeOnly, BooleanSupplier authorizationCurrent,
-                              Map<String, InetAddress[]> probeAddresses)
-            throws Exception {
-        if ((!privateRoute && (!new ProfileGate(this).isOwnAlwaysOnLockdownEnabled() || prepare(this) != null))
-                || !authorizationCurrent.getAsBoolean()) {
-            throw new VpnController.Failure("工作资料的 VPN 授权或断线阻断已改变。");
-        }
-        try (ParcelFileDescriptor tunnel = openTun(allowedApps)) {
-            if (privateRoute) awaitPrivateLockdown();
-            attachTun(core, tunnel, probeOnly, authorizationCurrent, probeAddresses);
-        }
+        establishRoute(route, systemAlwaysOn, address);
     }
 
     private ParcelFileDescriptor openTun(Set<String> allowedApps) throws Exception {
-        int title = privateRoute ? R.string.route_clash_private_notification : R.string.route_clash_notification;
-        Builder builder = new Builder().setSession(personalRoute ? "斗之气三段 · 个人应用 VPN" : getString(title))
+        Builder builder = new Builder().setSession("斗之气三段 · 个人应用 VPN")
                 .setMtu(MTU)
                 .setBlocking(false)
                 .addAddress(ADDRESS, 30)
@@ -348,63 +240,43 @@ public final class ClashVpnService extends VpnService {
         for (String packageName : allowedApps) builder.addAllowedApplication(packageName);
         ParcelFileDescriptor tunnel = builder.establish();
         if (tunnel == null) {
-            if (personalRoute) throw new VpnController.Failure("Android 未授权当前个人 VPN。请确认授权及现有 VPN 状态。");
-            throw new IOException("TUN establish failed");
+            throw new VpnController.Failure("Android 未授权当前个人 VPN。请确认授权及现有 VPN 状态。");
         }
         trace(VpnTrace.Event.SYSTEM_TUN_OPENED);
         return tunnel;
     }
 
-    private void awaitPrivateLockdown() throws VpnController.Failure {
-        long deadline = SystemClock.elapsedRealtime() + 1_200;
-        do {
-            if (isPrivateLockdown()) {
-                trace(VpnTrace.Event.PRIVATE_LOCKDOWN_READ_BACK);
-                return;
-            }
-            SystemClock.sleep(60);
-        } while (SystemClock.elapsedRealtime() < deadline);
-        throw new VpnController.Failure("请在私密空间的 Android VPN 设置开启始终连接和断线阻断。");
-    }
-
-    private void attachTun(Clash core, ParcelFileDescriptor tunnel, boolean probeOnly,
-                           BooleanSupplier authorizationCurrent, Map<String, InetAddress[]> probeAddresses) throws Exception {
-        if ((privateRoute && !isPrivateLockdown()) || !authorizationCurrent.getAsBoolean()) {
-            throw new VpnController.Failure("Android VPN 授权或断线阻断已改变。");
+    private void attachTun(Clash core, ParcelFileDescriptor tunnel, BooleanSupplier authorizationCurrent,
+                           Map<String, InetAddress[]> probeAddresses) throws Exception {
+        if (!authorizationCurrent.getAsBoolean()) {
+            throw new VpnController.Failure("Android VPN 授权已改变。");
         }
         long generation = ++tunGeneration;
-        boolean useRelay = !probeOnly || personalRoute;
-        int nativeFd = useRelay ? startPromotionRelay(tunnel, probeAddresses, generation) : tunnel.detachFd();
+        int nativeFd = startPromotionRelay(tunnel, probeAddresses, generation);
         core.startTUN(nativeFd, new TunInterface() {
-                @Override
-                public void protect(int fd) {
-                    if ((privateRoute && !isPrivateLockdown()) || (personalRoute && !PersonalRouteAccess.isEnabled(ClashVpnService.this))
-                            || !ClashVpnService.this.protect(fd)) {
-                        if (failedProtectGeneration.getAndAccumulate(generation, Math::max) < generation) {
-                            // Stop admitting packets on this exact TUN before queuing native teardown.
-                            VerifiedTunRelay activeRelay = promotionRelay;
-                            if (activeRelay != null) activeRelay.closeIfGeneration(generation);
-                            trace(VpnTrace.Event.SOCKET_PROTECTION_FAILED);
-                            notifySocketProtectionFailure(generation);
-                        }
+            @Override
+            public void protect(int fd) {
+                if (!PersonalRouteAccess.isEnabled(ClashVpnService.this) || !ClashVpnService.this.protect(fd)) {
+                    if (failedProtectGeneration.getAndAccumulate(generation, Math::max) < generation) {
+                        VerifiedTunRelay activeRelay = promotionRelay;
+                        if (activeRelay != null) activeRelay.closeIfGeneration(generation);
+                        trace(VpnTrace.Event.SOCKET_PROTECTION_FAILED);
+                        notifySocketProtectionFailure(generation);
                     }
                 }
+            }
 
-                @Override
-                public String resolverProcess(int protocol, String source, String target, int uid) {
-                    return "";
-                }
-            }, "fingerprint-clash", useRelay ? "gvisor" : "system", ADDRESS + "/30," + ADDRESS6 + "/126", DNS, MTU);
+            @Override
+            public String resolverProcess(int protocol, String source, String target, int uid) {
+                return "";
+            }
+        }, "fingerprint-clash", "gvisor", ADDRESS + "/30," + ADDRESS6 + "/126", DNS, MTU);
         if (failedProtectGeneration.get() == generation) {
             throw new VpnController.Failure("Android 代理套接字保护失败，转发已停止。");
-        }
-        if (privateRoute && !isPrivateLockdown()) {
-            throw new VpnController.Failure("Android 未确认私密空间的断线阻断，转发已停止。");
         }
         if (!authorizationCurrent.getAsBoolean()) {
             throw new VpnController.Failure("线路或应用放行条件已改变，转发已停止。");
         }
-        restrictedToProbe = probeOnly;
         routeActive = true;
         trace(VpnTrace.Event.TUN_ATTACHED);
     }
@@ -425,8 +297,8 @@ public final class ClashVpnService extends VpnService {
             Os.fcntlInt(engine.getFileDescriptor(), OsConstants.F_SETFL, OsConstants.O_NONBLOCK);
             ParcelFileDescriptor pump = ParcelFileDescriptor.dup(a);
             try {
-                promotionRelay = VerifiedTunRelay.start(tunnel, pump, getSystemService(ConnectivityManager.class), addresses,
-                        generation, personalRoute, ipv4OnlyExit, () -> {
+                promotionRelay = VerifiedTunRelay.start(tunnel, pump, getSystemService(ConnectivityManager.class),
+                        addresses, generation, true, ipv4OnlyExit, () -> {
                     if (failedProtectGeneration.getAndAccumulate(generation, Math::max) < generation) {
                         notifySocketProtectionFailure(generation);
                     }
@@ -459,7 +331,6 @@ public final class ClashVpnService extends VpnService {
     }
 
     private void notifySocketProtectionFailure(long generation) {
-        // Native holds its TUN lock during this callback; resolve or close only on a worker.
         if (getApplication() instanceof FingerprintApplication app && app.vpnController() != null) {
             app.vpnController().onClashSocketProtectionFailed(this, generation);
         } else {
@@ -476,12 +347,6 @@ public final class ClashVpnService extends VpnService {
         }
     }
 
-    private void notifyPrivateInterruption(PrivateInterruption reason) {
-        if (getApplication() instanceof FingerprintApplication app && app.vpnController() != null) {
-            app.vpnController().onPrivateClashInterrupted(this, reason);
-        }
-    }
-
     private void trace(VpnTrace.Event event) {
         if (getApplication() instanceof FingerprintApplication application && application.vpnController() != null) {
             application.vpnController().traceRoute(event);
@@ -491,12 +356,9 @@ public final class ClashVpnService extends VpnService {
     private void applyRuntimeProfile(Clash core, JSONObject profile) throws Exception {
         Path home = Files.createTempDirectory(getCacheDir().toPath(), "clash-runtime-");
         Path file = home.resolve("config.yaml");
-        // Android's JSON writer escapes every slash. The pinned Go YAML reader
-        // accepts JSON-shaped YAML but does not accept JSON's optional solidus escape.
         byte[] data = profile.toString().replace("\\/", "/").getBytes(StandardCharsets.UTF_8);
         boolean handedOff = false;
         try {
-            // The engine expects a path. The FIFO carries decrypted bytes through kernel memory.
             Os.mkfifo(file.toString(), 0600);
             String init = new JSONObject().put("home-dir", home.toString())
                     .put("version", Build.VERSION.SDK_INT).toString();
@@ -645,7 +507,6 @@ public final class ClashVpnService extends VpnService {
         }
         routeActive = false;
         tunGeneration++;
-        restrictedToProbe = false;
         if (coreStarted) {
             coreStarted = false;
             synchronized (SETUP_LOCK) {
@@ -660,23 +521,18 @@ public final class ClashVpnService extends VpnService {
         revoked = true;
         VerifiedTunRelay activeRelay = promotionRelay;
         if (activeRelay != null) activeRelay.close();
-        retainPrivateForeground = false;
         trace(VpnTrace.Event.SYSTEM_VPN_REVOKED);
-        if (privateRoute) notifyPrivateInterruption(PrivateInterruption.REVOKED);
-        if (personalRoute) notifyPersonalInterruption();
+        notifyPersonalInterruption();
         stopSelf();
     }
 
     @Override
     public void onDestroy() {
-        boolean unexpectedPrivateStop;
         synchronized (SERVICE_LOCK) {
-            unexpectedPrivateStop = privateRoute && !revoked && routeActive && foregroundService == this;
             if (foregroundService == this) foregroundService = null;
         }
         stopRoute();
-        if (unexpectedPrivateStop) notifyPrivateInterruption(PrivateInterruption.SERVICE_STOPPED);
-        if (personalRoute) notifyPersonalInterruption();
+        notifyPersonalInterruption();
         super.onDestroy();
     }
 
@@ -684,11 +540,6 @@ public final class ClashVpnService extends VpnService {
         if (getApplication() instanceof FingerprintApplication app && app.vpnController() != null) {
             app.vpnController().onPersonalClashEnded(this);
         }
-    }
-
-    enum PrivateInterruption {
-        REVOKED,
-        SERVICE_STOPPED
     }
 
     record Traffic(long rx, long tx) {}

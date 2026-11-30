@@ -20,7 +20,6 @@ if ($LASTEXITCODE) { throw 'Entry IPv4 resolver compile failed.' }
 
 if ($LASTEXITCODE) { throw 'Entry IPv4 resolver test failed.' }
 $snake = Join-Path $project '.local/clash-engine/snakeyaml-2.5.jar'
-$wireguard = Join-Path $qa 'wireguard.jar'
 $groovy = Join-Path $Toolchain 'gradle-8.11.1/lib/groovy-3.0.22.jar'
 $codecs = Join-Path $Toolchain 'gradle-8.11.1/lib/groovy-json-3.0.22.jar'
 $stubs = Join-Path $qa 'entry-catalog-host/stubs'
@@ -28,7 +27,7 @@ $failure = Join-Path $stubs 'org/fingerprintphone/mvp/VpnController.java'
 $addresses = Join-Path $project 'tests/route-config-host/InetAddresses.java'
 $clock = Join-Path $qa 'personal-entry-import-host/SystemClock.java'
 $jsonSources = @(Get-ChildItem -LiteralPath (Join-Path $stubs 'org/json') -File -Filter '*.java' | ForEach-Object FullName)
-$sdkClasspath = "$sdk;$snake;$wireguard"
+$sdkClasspath = "$sdk;$snake"
 & $javac --release 17 -encoding UTF-8 -proc:none -cp $sdkClasspath -d "$output/prod" `
     (Join-Path $package 'ClashRoute.java') (Join-Path $package 'RouteConfiguration.java') (Join-Path $package 'ProbeIssue.java') $failure
 if ($LASTEXITCODE) { throw 'Route override and retry policy compile failed.' }

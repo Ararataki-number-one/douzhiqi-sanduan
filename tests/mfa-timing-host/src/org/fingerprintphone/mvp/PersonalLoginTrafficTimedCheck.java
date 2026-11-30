@@ -17,6 +17,7 @@ public final class PersonalLoginTrafficTimedCheck {
     private static final int GOOGLE = 10124;
     private static final int BROWSER = 10125;
     private static final int STORE = 10126;
+    private static final int GEMINI_HOST = 10127;
     private static final int MANAGER = 10444;
     private static final int HTTPS = 443;
     private static final int DNS = 53;
@@ -152,7 +153,24 @@ public final class PersonalLoginTrafficTimedCheck {
                 "incomplete or future second was marked fully covered");
 
         verifyControlDnsAndLifecycle(lookups);
-        System.out.println("PASS: cue timing, 21s window boundaries, Play Store attribution, role/tuple/time ordering, control/DNS/lifecycle metadata, silent/late cue, expiry and cancellation.");
+        verifyGeminiHostAttribution(lookups);
+        System.out.println("PASS: cue timing, 21s window boundaries, Play Store & Gemini host attribution, role/tuple/time ordering, control/DNS/lifecycle metadata, silent/late cue, expiry and cancellation.");
+    }
+
+    private static void verifyGeminiHostAttribution(OwnerLookup lookups) throws InterruptedException {
+        long started = SystemClock.elapsedRealtime();
+        require(PersonalLoginTrafficCapture.start(CHATGPT, GEMINI_HOST, "Gemini", GOOGLE, BROWSER, STORE, MANAGER,
+                () -> true, null), "could not start Gemini capture");
+        at(started, 15_000);
+        at(started, 16_000);
+        send(lookups, tcp(false, true, 50138, HTTPS, PSH_ACK, 300), true, true, true);
+        send(lookups, tcp(false, false, 50138, HTTPS, PSH_ACK, 600), false, true, true);
+        await(() -> PersonalLoginTrafficCapture.snapshot().chatGpt().tcpDownBytes() == 600);
+        at(started, 33_000);
+        var snap = PersonalLoginTrafficCapture.snapshot();
+        require("Gemini".equals(snap.targetLabel()) && snap.chatGpt().tcpUpBytes() == 300
+                && snap.chatGpt().tcpDownBytes() == 600 && snap.chatGptReplyFlows() == 1,
+                "Gemini host attribution mismatch: " + snap);
     }
 
     private static void verifyControlDnsAndLifecycle(OwnerLookup lookups) throws InterruptedException {
@@ -350,6 +368,7 @@ public final class PersonalLoginTrafficTimedCheck {
                 case 50134 -> 10999;
                 case 50136 -> MANAGER;
                 case 50137 -> STORE;
+                case 50138 -> GEMINI_HOST;
                 default -> -1;
             };
         }

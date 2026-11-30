@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 
-/** A positive, version-specific review is never inherited by restore or upgrade. */
+/** A positive, version- and target-specific review is never inherited across upgrades or target swaps. */
 final class ReverificationState {
     private static final String STORE = "route_review_v1";
     private static final String REVIEWED_VERSION = "reviewed_version";
@@ -33,17 +33,18 @@ final class ReverificationState {
 
     private static String targetState(Context context) {
         try {
-            var target = context.getPackageManager().getPackageInfo(ProfileGate.TARGET_PACKAGE, 0);
-            return target.getLongVersionCode() + "/" + target.firstInstallTime + "/" + target.lastUpdateTime;
-        } catch (PackageManager.NameNotFoundException absent) {
-            return "uninstalled";
-        } catch (RuntimeException unavailable) {
+            PersonalTargetApp app = PersonalTargetApp.selected(context);
+            PackageManager pm = context.getPackageManager();
+            var primary = pm.getPackageInfo(app.primaryPackage, 0);
+            String state = app.id + ":" + primary.getLongVersionCode() + ":" + primary.lastUpdateTime;
+            if (app.hostPackage != null) {
+                var host = pm.getPackageInfo(app.hostPackage, 0);
+                state = state + ":" + host.getLongVersionCode() + ":" + host.lastUpdateTime;
+            }
+            return state;
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
             return null;
         }
-    }
-
-    private static SharedPreferences preferences(Context context) {
-        return context.getApplicationContext().getSharedPreferences(STORE, Context.MODE_PRIVATE);
     }
 
     private static long installedVersion(Context context) {
@@ -52,5 +53,9 @@ final class ReverificationState {
         } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
             return -1;
         }
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        return context.getApplicationContext().getSharedPreferences(STORE, Context.MODE_PRIVATE);
     }
 }

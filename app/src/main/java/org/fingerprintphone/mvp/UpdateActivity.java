@@ -630,8 +630,8 @@ public final class UpdateActivity extends Activity {
     private String profileBlock() {
         UserManager users = getSystemService(UserManager.class);
         if (users == null || !users.isUserUnlocked()) return "当前 Android 资料未就绪。";
-        if (users.isManagedProfile() && !new ProfileGate(this).isBoundWorkProfile()) {
-            return "请在已绑定的专用工作资料中操作。";
+        if (users.isManagedProfile()) {
+            return "请在个人资料中执行应用更新。";
         }
         return null;
     }

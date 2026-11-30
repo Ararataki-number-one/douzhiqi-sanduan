@@ -24,6 +24,7 @@ final class PersonalLeaseGuard {
     }
 
     record ScopeCheck(int targetUid, String targetPackage,
+                      int hostUid, String hostPackage,
                       int browserUid, String browserPackage,
                       int googleUid, String googlePackage,
                       int storeUid, String storePackage,
@@ -60,7 +61,9 @@ final class PersonalLeaseGuard {
         }
         if (scope == null) return true;
         if (!sessionArmed.getAsBoolean()) return false;
-        if (scope.googleUid >= 0 && !scope.googleStillApproved.getAsBoolean()) return false;
+        if ((scope.googleUid >= 0 || scope.storeUid >= 0) && !scope.googleStillApproved.getAsBoolean()) {
+            return false;
+        }
 
         long version = packageVersion.get();
         long now = SystemClock.elapsedRealtime();
@@ -71,6 +74,7 @@ final class PersonalLeaseGuard {
             return true;
         }
         boolean matches = uidMatches(scope.targetUid, scope.targetPackage)
+                && (scope.hostPackage == null || uidMatches(scope.hostUid, scope.hostPackage))
                 && (scope.browserPackage == null || uidMatches(scope.browserUid, scope.browserPackage))
                 && (scope.googleUid < 0 || uidMatches(scope.googleUid, scope.googlePackage))
                 && (scope.storeUid < 0 || uidMatches(scope.storeUid, scope.storePackage));

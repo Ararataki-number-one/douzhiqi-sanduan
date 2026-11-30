@@ -1,14 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="personal_chatgpt_entry">给本机 ChatGPT 配双跳</string>
-    <string name="personal_route_scope_traffic">ChatGPT 与斗之气三段走所选双跳。首次登录需要浏览器时，可在「首次登录浏览器」把默认 Chrome 或 Brave 一并加入双跳。</string>
-    <string name="personal_route_scope_disconnect">线路停止或权限被撤销后，如果未开启系统断线阻断，ChatGPT 可能恢复普通联网。</string>
-    <string name="personal_route_scope_lockdown">Android 启用「无 VPN 时阻止连接」后，分流范围外的应用也可能无法联网。Google Play 和其他应用的联网由 Android 系统 VPN 设置决定。</string>
-    <string name="personal_route_target_missing">请从此手机个人区的 Google Play 安装 OpenAI 的 ChatGPT。</string>
-    <string name="personal_route_target_installer">Android 安装记录未显示个人区 Google Play 为安装方。请在 Google Play 检查 OpenAI 的官方版本。</string>
-    <string name="personal_route_target_signer">当前 ChatGPT 的签名未通过官方核验。请在个人区的 Google Play 核对 OpenAI 的官方版本。</string>
-    <string name="personal_route_target_verified">已核验本机个人区 ChatGPT 的官方签名和启动入口。</string>
-    <string name="personal_route_play">在个人区 Google Play 查看 ChatGPT</string>
-    <string name="personal_route_play_unavailable">当前个人资料无法打开 Google Play。请检查个人区的商店是否已启用。</string>
+    <string name="personal_route_scope_disconnect">线路停止或权限被撤销后，如果未开启系统断线阻断，目标应用可能恢复普通联网。</string>
+    <string name="personal_route_scope_lockdown">Android 启用「无 VPN 时阻止连接」后，分流范围外的应用也可能无法联网。其他应用的联网由 Android 系统 VPN 设置决定。</string>
+    <string name="personal_route_play_unavailable">当前个人资料无法打开 Google Play。请检查商店是否已启用。</string>
     <string name="personal_route_action_unavailable">当前 Android 资料未提供此设置入口。</string>
 </resources>

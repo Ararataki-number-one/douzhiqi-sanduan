@@ -106,29 +106,36 @@ final class PersonalLoginTrafficCapture {
                     long unattributedPackets, Counts unattributed443,
                     boolean observedTunnel, boolean cuePlayed, long cueInMillis, List<Second> timeline,
                     int chatGptReplyFlows, int googleReplyFlows, int browserReplyFlows, int storeReplyFlows,
-                    TunnelMeta tunnelMeta, LifecycleSummary lifecycle) { }
+                    TunnelMeta tunnelMeta, LifecycleSummary lifecycle, String targetLabel) { }
 
     record Second(int relativeSecond, boolean covered, Counts chatGpt, Counts google, Counts browser, Counts store) { }
 
     static boolean start(int chatGptUid, int googleUid, int browserUid, BooleanSupplier playCue) {
-        return start(chatGptUid, googleUid, browserUid, -1, Process.myUid(), playCue, null);
+        return start(chatGptUid, -1, "ChatGPT", googleUid, browserUid, -1, Process.myUid(), playCue, null);
     }
 
     static boolean start(int chatGptUid, int googleUid, int browserUid, int managerUid,
                          BooleanSupplier playCue, Supplier<LifecycleState> lifecycleReader) {
-        return start(chatGptUid, googleUid, browserUid, -1, managerUid, playCue, lifecycleReader);
+        return start(chatGptUid, -1, "ChatGPT", googleUid, browserUid, -1, managerUid, playCue, lifecycleReader);
     }
 
     static boolean start(int chatGptUid, int googleUid, int browserUid, int storeUid, int managerUid,
                          BooleanSupplier playCue, Supplier<LifecycleState> lifecycleReader) {
-        if (chatGptUid < 0 || playCue == null) return false;
+        return start(chatGptUid, -1, "ChatGPT", googleUid, browserUid, storeUid, managerUid, playCue, lifecycleReader);
+    }
+
+    static boolean start(int targetUid, int targetHostUid, String targetLabel, int googleUid, int browserUid,
+                         int storeUid, int managerUid, BooleanSupplier playCue,
+                         Supplier<LifecycleState> lifecycleReader) {
+        if (targetUid < 0 || playCue == null) return false;
+        String safeLabel = targetLabel == null || targetLabel.isBlank() ? "ChatGPT" : targetLabel;
         LifecycleState initialLifecycle = readLifecycle(lifecycleReader);
         synchronized (LOCK) {
             long now = SystemClock.elapsedRealtime();
             expireLocked(now);
             if (active != null) return false;
-            Capture capture = new Capture(now, chatGptUid, googleUid, browserUid, storeUid, managerUid,
-                    lifecycleReader, initialLifecycle);
+            Capture capture = new Capture(now, targetUid, targetHostUid, safeLabel, googleUid, browserUid, storeUid,
+                    managerUid, lifecycleReader, initialLifecycle);
             if (!capture.handler.postDelayed(() -> cue(capture, playCue), CUE_MILLIS)
                     || !capture.handler.postDelayed(() -> endWhenDue(capture), CAPTURE_MILLIS)) {
                 return false;
@@ -376,7 +383,7 @@ final class PersonalLoginTrafficCapture {
             tally.lookupPending = false;
             tally.retryAfter = now + RETRY_DELAY_MILLIS;
             if (uid < 0) return;
-            if (uid == capture.chatGptUid) tally.owner = 0;
+            if (uid == capture.chatGptUid || (capture.targetHostUid >= 0 && uid == capture.targetHostUid)) tally.owner = 0;
             else if (uid == capture.googleUid) tally.owner = 1;
             else if (uid == capture.browserUid) tally.owner = 2;
             else if (uid == capture.storeUid) tally.owner = STORE;
@@ -460,7 +467,7 @@ final class PersonalLoginTrafficCapture {
             return new Snapshot(running, end - capture.started, empty, empty, empty, empty,
                     capture.googleUid >= 0, capture.browserUid >= 0, capture.storeUid >= 0,
                     0, empty, false, false, cueIn, List.of(), 0, 0, 0, 0,
-                    TunnelMeta.EMPTY, LifecycleSummary.UNAVAILABLE);
+                    TunnelMeta.EMPTY, LifecycleSummary.UNAVAILABLE, capture.targetLabel);
         }
         Totals[] totals = emptyTotals();
         Totals unresolvedTotals = new Totals();
@@ -525,7 +532,7 @@ final class PersonalLoginTrafficCapture {
                 unattributed, unresolvedTotals.counts(),
                 capture.observedTunnel, true, 0, List.copyOf(timeline),
                 totals[0].replies, totals[1].replies, totals[2].replies, totals[STORE].replies,
-                tunnelMeta, lifecycle);
+                tunnelMeta, lifecycle, capture.targetLabel);
     }
 
     private static LifecycleState readLifecycle(Supplier<LifecycleState> reader) {
@@ -777,6 +784,8 @@ final class PersonalLoginTrafficCapture {
         final long latestCue;
         final long earliestObservation;
         final int chatGptUid;
+        final int targetHostUid;
+        final String targetLabel;
         final int googleUid;
         final int browserUid;
         final int storeUid;
@@ -807,13 +816,16 @@ final class PersonalLoginTrafficCapture {
         long fakeIpv6TcpPackets;
         long otherIpv6TcpPackets;
 
-        Capture(long started, int chatGptUid, int googleUid, int browserUid, int storeUid, int managerUid,
-                Supplier<LifecycleState> lifecycleReader, LifecycleState startLifecycle) {
+        Capture(long started, int chatGptUid, int targetHostUid, String targetLabel, int googleUid, int browserUid,
+                int storeUid, int managerUid, Supplier<LifecycleState> lifecycleReader,
+                LifecycleState startLifecycle) {
             this.started = started;
             this.plannedCue = started + CUE_MILLIS;
             this.latestCue = plannedCue + MAX_CUE_DRIFT_MILLIS;
             this.earliestObservation = plannedCue - BEFORE_SECONDS * 1_000L;
             this.chatGptUid = chatGptUid;
+            this.targetHostUid = targetHostUid;
+            this.targetLabel = targetLabel;
             this.googleUid = googleUid;
             this.browserUid = browserUid;
             this.storeUid = storeUid;

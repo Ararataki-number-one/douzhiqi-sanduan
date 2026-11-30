@@ -22,8 +22,8 @@ android {
         applicationId 'org.fingerprintphone.mvp'
         minSdk 30
         targetSdk 35
-        versionCode 44
-        versionName '0.5.0-dev.34'
+        versionCode 45
+        versionName '0.5.0-dev.35'
         testInstrumentationRunner 'org.fingerprintphone.mvp.SubmitTimingSmoke'
     }
 
@@ -57,8 +57,6 @@ android {
 tasks.named('preBuild').configure { dependsOn prepareClashNative }
 
 dependencies {
-    implementation 'com.wireguard.android:tunnel:1.0.20260102'
     implementation files(rootProject.file('.local/clash-engine/snakeyaml-2.5.jar'))
-    implementation files(rootProject.file('.local/backup-crypto/bcprov-jdk15to18-1.87.jar'))
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 }

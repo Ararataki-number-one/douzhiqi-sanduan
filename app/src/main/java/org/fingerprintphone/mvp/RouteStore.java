@@ -1,9 +1,7 @@
 package org.fingerprintphone.mvp;
 
 import android.content.Context;
-import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
 
@@ -22,7 +20,6 @@ import java.util.Arrays;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
-import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
 
 final class RouteStore {
@@ -64,29 +61,6 @@ final class RouteStore {
         if (base.exists() || new File(base.getPath() + ".new").exists()
                 || new File(base.getPath() + ".bak").exists()) {
             throw new IOException("Encrypted route file still exists");
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    static SignalComparison.KeyLevel keySecurity() {
-        try {
-            SecretKey key = getKey(false);
-            if (key == null) return SignalComparison.KeyLevel.NO_KEY;
-            SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), KEYSTORE);
-            KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
-            if (Build.VERSION.SDK_INT < 31) {
-                return info.isInsideSecureHardware() ? SignalComparison.KeyLevel.HARDWARE
-                        : SignalComparison.KeyLevel.SOFTWARE;
-            }
-            return switch (info.getSecurityLevel()) {
-                case KeyProperties.SECURITY_LEVEL_SOFTWARE -> SignalComparison.KeyLevel.SOFTWARE;
-                case KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> SignalComparison.KeyLevel.TEE;
-                case KeyProperties.SECURITY_LEVEL_STRONGBOX -> SignalComparison.KeyLevel.STRONGBOX;
-                case KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE -> SignalComparison.KeyLevel.HARDWARE;
-                default -> SignalComparison.KeyLevel.UNKNOWN;
-            };
-        } catch (Exception unavailable) {
-            return SignalComparison.KeyLevel.UNKNOWN;
         }
     }
 

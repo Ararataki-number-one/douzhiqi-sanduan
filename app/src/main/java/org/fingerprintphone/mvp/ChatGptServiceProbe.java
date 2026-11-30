@@ -20,26 +20,32 @@ import java.util.function.BooleanSupplier;
 
 import javax.net.ssl.HttpsURLConnection;
 
-/** Unauthenticated reachability checks through the current personal VPN. */
+/** Unauthenticated reachability checks through the current personal VPN for ChatGPT or Gemini. */
 final class ChatGptServiceProbe {
-    private static final List<URI> ENDPOINTS = List.of(
+    private static final List<URI> CHATGPT_ENDPOINTS = List.of(
             URI.create("https://android.chat.openai.com/"),
             URI.create("https://auth.openai.com/"));
+    private static final List<URI> GEMINI_ENDPOINTS = List.of(
+            URI.create("https://gemini.google.com/"),
+            URI.create("https://generativelanguage.googleapis.com/"));
     private static final int TIMEOUT_MILLIS = 4_000;
     private static final long TOTAL_TIMEOUT_MILLIS = 12_000;
     private static final long ROUTE_CHECK_MILLIS = 150;
-    private static final ThreadPoolExecutor PROBES = newExecutor("chatgpt-service-probe");
-    private static final ThreadPoolExecutor DISCONNECTS = newExecutor("chatgpt-probe-disconnect");
+    private static final ThreadPoolExecutor PROBES = newExecutor("service-probe");
+    private static final ThreadPoolExecutor DISCONNECTS = newExecutor("service-probe-disconnect");
 
     record Result(String host, int status, ProbeIssue issue, long elapsedMillis) {}
 
     private ChatGptServiceProbe() {}
 
-    static List<Result> run(Network network, BooleanSupplier stillCurrent,
+    static List<Result> run(Network network, PersonalTargetApp target, BooleanSupplier stillCurrent,
                             BooleanSupplier stillWaitingForCurrentRoute) throws VpnController.Failure {
-        requireCurrent(stillWaitingForCurrentRoute);
+        PersonalTargetApp active = target == null ? PersonalTargetApp.CHATGPT : target;
+        List<URI> endpoints = active == PersonalTargetApp.GEMINI ? GEMINI_ENDPOINTS : CHATGPT_ENDPOINTS;
+        String label = active.label;
+        requireCurrent(stillWaitingForCurrentRoute, label);
         long deadline = SystemClock.elapsedRealtime() + TOTAL_TIMEOUT_MILLIS;
-        var probe = new ActiveProbe();
+        var probe = new ActiveProbe(endpoints, label);
         Future<List<Result>> pending;
         try {
             pending = PROBES.submit(() -> probe.run(network, stillCurrent));
@@ -48,14 +54,14 @@ final class ChatGptServiceProbe {
         }
         try {
             while (true) {
-                requireCurrent(stillWaitingForCurrentRoute);
+                requireCurrent(stillWaitingForCurrentRoute, label);
                 long remaining = deadline - SystemClock.elapsedRealtime();
-                if (remaining <= 0) throw new VpnController.Failure("ChatGPT 服务检测超时（12 秒），请重试。");
+                if (remaining <= 0) throw new VpnController.Failure(label + " 服务检测超时（12 秒），请重试。");
                 try {
                     List<Result> results = pending.get(Math.min(remaining, ROUTE_CHECK_MILLIS), TimeUnit.MILLISECONDS);
-                    requireCurrent(stillWaitingForCurrentRoute);
+                    requireCurrent(stillWaitingForCurrentRoute, label);
                     if (SystemClock.elapsedRealtime() >= deadline)
-                        throw new VpnController.Failure("ChatGPT 服务检测超时（12 秒），请重试。");
+                        throw new VpnController.Failure(label + " 服务检测超时（12 秒），请重试。");
                     return results;
                 } catch (TimeoutException waiting) {
                     // Recheck the route and the whole-operation deadline, including name resolution.
@@ -63,18 +69,16 @@ final class ChatGptServiceProbe {
             }
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
-            throw new VpnController.Failure("已取消 ChatGPT 服务检测。");
+            throw new VpnController.Failure("已取消 " + label + " 服务检测。");
         } catch (ExecutionException failed) {
             if (failed.getCause() instanceof VpnController.Failure refusal) throw refusal;
-            throw new VpnController.Failure("无法完成 ChatGPT 服务检测，请重试。");
+            throw new VpnController.Failure("无法完成 " + label + " 服务检测，请重试。");
         } finally {
             if (!pending.isDone()) probe.cancel(pending);
         }
     }
 
     private static ThreadPoolExecutor newExecutor(String name) {
-        // Android's resolver can ignore interruption. Bound stranded tasks and refuse new work
-        // while both slots are occupied instead of queuing requests for a stale VPN.
         return new ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS, new SynchronousQueue<>(), task -> {
             Thread thread = new Thread(task, name);
             thread.setDaemon(true);
@@ -82,23 +86,30 @@ final class ChatGptServiceProbe {
         });
     }
 
-    private static void requireCurrent(BooleanSupplier stillCurrent) throws VpnController.Failure {
+    private static void requireCurrent(BooleanSupplier stillCurrent, String label) throws VpnController.Failure {
         if (!stillCurrent.getAsBoolean())
-            throw new VpnController.Failure("检测期间个人区线路已变化，请连接后重新检测 ChatGPT 服务。");
+            throw new VpnController.Failure("检测期间个人区线路已变化，请连接后重新检测 " + label + " 服务。");
     }
 
     private static final class ActiveProbe {
+        private final List<URI> endpoints;
+        private final String label;
         private final AtomicReference<HttpsURLConnection> connectionInUse = new AtomicReference<>();
         private volatile boolean cancelled;
 
+        ActiveProbe(List<URI> endpoints, String label) {
+            this.endpoints = endpoints;
+            this.label = label;
+        }
+
         List<Result> run(Network network, BooleanSupplier stillCurrent) throws VpnController.Failure {
-            var results = new ArrayList<Result>(ENDPOINTS.size());
-            for (URI endpoint : ENDPOINTS) {
+            var results = new ArrayList<Result>(endpoints.size());
+            for (URI endpoint : endpoints) {
                 requireRunning();
-                requireCurrent(stillCurrent);
+                requireCurrent(stillCurrent, label);
                 results.add(check(network, endpoint));
             }
-            requireCurrent(stillCurrent);
+            requireCurrent(stillCurrent, label);
             return List.copyOf(results);
         }
 
@@ -108,7 +119,6 @@ final class ChatGptServiceProbe {
             HttpsURLConnection connection = connectionInUse.get();
             if (connection != null) {
                 try {
-                    // Do not wait on Android networking locks when stopping or timing out.
                     DISCONNECTS.execute(connection::disconnect);
                 } catch (RejectedExecutionException busy) {
                     // The probe worker still disconnects in its finally block.
@@ -118,7 +128,7 @@ final class ChatGptServiceProbe {
 
         private void requireRunning() throws VpnController.Failure {
             if (cancelled || Thread.currentThread().isInterrupted())
-                throw new VpnController.Failure("已取消 ChatGPT 服务检测。");
+                throw new VpnController.Failure("已取消 " + label + " 服务检测。");
         }
 
         private Result check(Network network, URI endpoint) throws VpnController.Failure {
