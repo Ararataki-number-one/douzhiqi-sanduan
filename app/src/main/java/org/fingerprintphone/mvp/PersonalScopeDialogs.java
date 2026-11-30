@@ -1,13 +1,18 @@
 package org.fingerprintphone.mvp;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.os.Build;
 import android.os.Process;
 import android.os.UserHandle;
 import android.provider.Settings;
@@ -15,9 +20,39 @@ import android.widget.Toast;
 
 import java.util.function.Consumer;
 
-/** Shared scoped system-intent launcher, split-tunnel scope dialog, and 18s post-cue diagnostic UI. */
+/** Shared scoped system-intent launcher, notification permission helper, scope dialog, and 18s diagnostic UI. */
 final class PersonalScopeDialogs {
+    private static final String PREFS = "personal_ui_prefs";
+    private static final String KEY_NOTIFICATION_PROMPTED = "notification_permission_prompted";
+
     private PersonalScopeDialogs() {}
+
+    static boolean notificationsEnabled(Context context) {
+        if (Build.VERSION.SDK_INT >= 33
+                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        return manager == null || manager.areNotificationsEnabled();
+    }
+
+    static void requestOrOpenNotificationSettings(Activity activity, int requestCode) {
+        if (Build.VERSION.SDK_INT >= 33
+                && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            SharedPreferences prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            boolean prompted = prefs.getBoolean(KEY_NOTIFICATION_PROMPTED, false);
+            if (!prompted || activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                prefs.edit().putBoolean(KEY_NOTIFICATION_PROMPTED, true).apply();
+                activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, requestCode);
+                return;
+            }
+        }
+        Intent settings = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
+        openSystemSettings(activity, settings, null);
+    }
 
     static void showScopeDialog(Activity activity, Consumer<String> onUnavailable) {
         PersonalTargetApp activeTarget = PersonalTargetApp.selected(activity);

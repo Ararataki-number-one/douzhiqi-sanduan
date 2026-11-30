@@ -32,6 +32,9 @@
             <action android:name="android.settings.APPLICATION_SETTINGS" />
         </intent>
         <intent>
+            <action android:name="android.settings.APP_NOTIFICATION_SETTINGS" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="content" android:mimeType="application/vnd.android.package-archive" />
         </intent>

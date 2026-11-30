@@ -375,6 +375,9 @@ final class VpnController {
             clashBackend = ClashVpnService.startRoute(context, configured.clash, personalSystemSession);
             runningRoute = configured;
             runningRouteGeneration++;
+            clashBackend.updateNotificationStatus(
+                    PersonalNotificationState.Phase.CONNECTING,
+                    PersonalTargetApp.selected(context).label, null, false);
         } catch (Failure blocked) {
             throw blocked;
         } catch (Exception | LinkageError failed) {
@@ -390,6 +393,12 @@ final class VpnController {
     synchronized void confirmRouteAfterReview() throws Failure {
         armPersonalSession();
         verifyWithPersonalEvidence(false, true, false);
+    }
+
+    /** Connects/verifies the personal route and issues a one-use launch proof in a single pass. */
+    synchronized void confirmRouteAndAuthorizeLaunch() throws Failure {
+        armPersonalSession();
+        verifyWithPersonalEvidence(true, true, false);
     }
 
     private void verifyWithPersonalEvidence(boolean forChatGpt, boolean confirmReview, boolean background) throws Failure {
@@ -1069,6 +1078,11 @@ final class VpnController {
                     uid -> context.getPackageManager().getPackagesForUid(uid));
             routeLease = lease;
             clashBackend.allowVerifiedTrafficUntil(lease.expiresAt, guard::isStillCurrent);
+            String egressIp = route.expectedEgress == null ? null : route.expectedEgress.getHostAddress();
+            boolean loginAux = browser != null || scope.googleFromLoginToggle() || storeUid >= 0;
+            clashBackend.updateNotificationStatus(
+                    PersonalNotificationState.Phase.VERIFIED,
+                    grantedTarget.label, egressIp, loginAux);
             if (forChatGpt) launchProof.set(new ProbeProof(proof.network, proof.epoch, now));
             personalRetries = PERSONAL_BOOTSTRAP_RETRIES;
             traceRoute(VpnTrace.Event.LEASE_PUBLISHED);
@@ -1162,6 +1176,11 @@ final class VpnController {
                 stopForwardingLocked(keepPersonalFence);
             } catch (Failure blocked) {
                 detail = blocked.getMessage();
+            }
+            if (keepPersonalFence) {
+                ClashVpnService.updateNotificationIfRunning(
+                        PersonalNotificationState.Phase.PAUSED,
+                        PersonalTargetApp.selected(context).label, null, false);
             }
             routeFailure = detail + (isPersonalTrafficFenced()
                     ? " 当前 VPN 接口保留，目标应用暂停联网。"

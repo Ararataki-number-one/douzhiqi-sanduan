@@ -3,6 +3,7 @@ package org.fingerprintphone.mvp;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
@@ -39,7 +41,10 @@ public final class ClashVpnService extends VpnService {
     private static final Object SERVICE_LOCK = new Object();
     private static final Object SETUP_LOCK = new Object();
     private static final String CHANNEL = "personal_vpn";
+    private static final String ACTION_STOP_FROM_NOTIFICATION = "org.fingerprintphone.mvp.ACTION_STOP_VPN";
     private static final int NOTIFICATION_ID = 42;
+    private static final int REQUEST_OPEN_HOME = 4201;
+    private static final int REQUEST_STOP_VPN = 4202;
     private static final int MTU = 1400;
     private static final int RELAY_SOCKET_BUFFER_BYTES = 512 * 1024;
     private static final String ADDRESS = "172.19.0.1";
@@ -50,6 +55,7 @@ public final class ClashVpnService extends VpnService {
     private static CompletableFuture<String> pendingSetup;
     private volatile boolean routeActive;
     private final AtomicLong failedProtectGeneration = new AtomicLong();
+    private final AtomicBoolean stopFromNotificationInFlight = new AtomicBoolean();
     private volatile long tunGeneration;
     private volatile ParcelFileDescriptor personalFence;
     private volatile WorkNetworkApps.PersonalScope personalScope;
@@ -57,6 +63,7 @@ public final class ClashVpnService extends VpnService {
     private boolean coreStarted;
     private volatile boolean ipv4OnlyExit;
     private volatile VerifiedTunRelay promotionRelay;
+    private volatile PersonalNotificationState.Snapshot lastNotification;
 
     static ClashVpnService startRoute(Context context, ClashRoute route, boolean requirePersonalAlwaysOn)
             throws Exception {
@@ -122,9 +129,110 @@ public final class ClashVpnService extends VpnService {
             try {
                 service.stopRoute();
             } finally {
+                try {
+                    service.stopForeground(STOP_FOREGROUND_REMOVE);
+                } catch (RuntimeException ignored) {
+                    // Best-effort removal before stopping the service.
+                }
                 service.stopSelf();
             }
         }
+    }
+
+    static void updateNotificationIfRunning(PersonalNotificationState.Phase phase, String targetLabel,
+                                            String egressIp, boolean loginAuxActive) {
+        ClashVpnService service;
+        synchronized (SERVICE_LOCK) {
+            service = foregroundService;
+        }
+        if (service != null) {
+            service.updateNotificationStatus(phase, targetLabel, egressIp, loginAuxActive);
+        }
+    }
+
+    void updateNotificationStatus(PersonalNotificationState.Phase phase, String targetLabel,
+                                  String egressIp, boolean loginAuxActive) {
+        PersonalNotificationState.Snapshot next = new PersonalNotificationState.Snapshot(
+                phase, targetLabel, egressIp, loginAuxActive);
+        if (next.equals(lastNotification)) return;
+        lastNotification = next;
+        try {
+            NotificationManager notifications = getSystemService(NotificationManager.class);
+            if (notifications != null) {
+                ensureNotificationChannel(notifications);
+                notifications.notify(NOTIFICATION_ID, buildNotification(next));
+            }
+        } catch (RuntimeException ignored) {
+            // Notification permission may be revoked on Android 13+; tunnel protection stays intact.
+        }
+    }
+
+    private void ensureNotificationChannel(NotificationManager notifications) {
+        NotificationChannel channel = new NotificationChannel(CHANNEL,
+                "斗之气三段 · 个人应用 VPN", NotificationManager.IMPORTANCE_LOW);
+        channel.setShowBadge(false);
+        notifications.createNotificationChannel(channel);
+    }
+
+    private Notification buildNotification(PersonalNotificationState.Snapshot snapshot) {
+        Intent homeIntent = new Intent(this, PersonalRouteActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent openHome = PendingIntent.getActivity(this, REQUEST_OPEN_HOME, homeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification publicVersion = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_fingerprint_phone)
+                .setContentTitle(getString(R.string.app_name))
+                .setContentText(snapshot.publicLockscreenText())
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .build();
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_fingerprint_phone)
+                .setContentTitle(snapshot.title())
+                .setContentText(snapshot.contentText())
+                .setContentIntent(openHome)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion);
+        if (snapshot.showDisconnectAction()) {
+            Intent stopIntent = new Intent(this, ClashVpnService.class).setAction(ACTION_STOP_FROM_NOTIFICATION);
+            PendingIntent stopPending = PendingIntent.getService(this, REQUEST_STOP_VPN, stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder(null, "断开", stopPending).build());
+        }
+        return builder.build();
+    }
+
+    private void handleStopFromNotification() {
+        boolean isActive;
+        synchronized (SERVICE_LOCK) {
+            isActive = foregroundService == this;
+        }
+        if (!isActive) {
+            NotificationManager notifications = getSystemService(NotificationManager.class);
+            if (notifications != null) notifications.cancel(NOTIFICATION_ID);
+            stopSelf();
+            return;
+        }
+        if (!stopFromNotificationInFlight.compareAndSet(false, true)) return;
+        updateNotificationStatus(PersonalNotificationState.Phase.STOPPING,
+                PersonalTargetApp.selected(this).label, null, false);
+        Thread worker = new Thread(() -> {
+            try {
+                if (getApplication() instanceof FingerprintApplication app && app.vpnController() != null) {
+                    app.vpnController().stopPersonalRoute();
+                } else {
+                    stopPersonalForeground();
+                }
+            } catch (VpnController.Failure | RuntimeException ignored) {
+                stopPersonalForeground();
+            } finally {
+                stopFromNotificationInFlight.set(false);
+            }
+        }, "vpn-notification-stop");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private void stopUnlessRecovering() {
@@ -134,15 +242,20 @@ public final class ClashVpnService extends VpnService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP_FROM_NOTIFICATION.equals(intent.getAction())) {
+            handleStopFromNotification();
+            return START_NOT_STICKY;
+        }
         NotificationManager notifications = getSystemService(NotificationManager.class);
-        notifications.createNotificationChannel(new NotificationChannel(CHANNEL,
-                "斗之气三段 · 个人应用 VPN", NotificationManager.IMPORTANCE_LOW));
-        startForeground(NOTIFICATION_ID, new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_fingerprint_phone)
-                .setContentTitle("斗之气三段 · 个人应用 VPN")
-                .setOngoing(true)
-                .build());
+        if (notifications != null) ensureNotificationChannel(notifications);
+        PersonalNotificationState.Snapshot initial = lastNotification != null
+                ? lastNotification
+                : new PersonalNotificationState.Snapshot(PersonalNotificationState.Phase.CONNECTING,
+                        PersonalTargetApp.selected(this).label, null, false);
+        lastNotification = initial;
+        startForeground(NOTIFICATION_ID, buildNotification(initial));
         if (!PersonalRouteAccess.isEnabled(this)) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return START_NOT_STICKY;
         }

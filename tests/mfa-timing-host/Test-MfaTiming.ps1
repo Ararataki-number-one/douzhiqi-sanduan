@@ -17,6 +17,7 @@ try {
         (Join-Path $main 'Ipv6FastReject.java')
         (Join-Path $main 'PersonalLeaseGuard.java')
         (Join-Path $main 'PersonalLoginTrafficCapture.java')
+        (Join-Path $main 'PersonalNotificationState.java')
         (Join-Path $main 'VpnTrace.java')
     )
     & $javac --release 17 -encoding UTF-8 -proc:none -d $output @sources
@@ -24,7 +25,8 @@ try {
     foreach ($cls in @(
         'org.fingerprintphone.mvp.Ipv6FastRejectCheck',
         'org.fingerprintphone.mvp.PersonalLeaseGuardCheck',
-        'org.fingerprintphone.mvp.PersonalLoginTrafficTimedCheck'
+        'org.fingerprintphone.mvp.PersonalLoginTrafficTimedCheck',
+        'org.fingerprintphone.mvp.PersonalNotificationStateCheck'
     )) {
         & $java '-XX:-UsePerfData' -cp $output $cls
         if ($LASTEXITCODE) { throw "$cls failed." }

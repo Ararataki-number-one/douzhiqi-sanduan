@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 public final class PersonalRouteActivity extends PersonalVpnPage {
     private static final String PLAY = PersonalGoogleLogin.STORE_PACKAGE;
     private static final int EDIT_ROUTE = 71;
+    private static final int REQUEST_NOTIFICATIONS = 72;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -52,7 +53,7 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
     private record Screen(PersonalTargetApp activeTarget, RouteSummary route, boolean loaded, boolean enabled,
                           boolean verified, boolean fenced, boolean consent, ProfileGate.TargetStatus target,
                           Operation operation, String message, String failure, String browserLabel,
-                          GoogleLoginState googleLogin) {}
+                          GoogleLoginState googleLogin, boolean notificationsEnabled) {}
 
     private enum GoogleLoginState {
         OFF("未启用"), UNAVAILABLE("服务不可用"), PENDING("待核验"), READY("已接入双跳");
@@ -155,8 +156,9 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
         boolean googleLoginEnabled = vpn.isPersonalGoogleLoginEnabled();
         GoogleLoginState googleLogin = route != null || googleLoginEnabled
                 ? googleLoginState(googleLoginEnabled) : null;
+        boolean notificationsEnabled = PersonalScopeDialogs.notificationsEnabled(this);
         Screen next = new Screen(activeTarget, route, loaded, enabled, verified, fenced, waitingForVpn(),
-                target, running, message, failure, browserLabel, googleLogin);
+                target, running, message, failure, browserLabel, googleLogin, notificationsEnabled);
         if (next.equals(last)) return;
         last = next;
 
@@ -292,6 +294,14 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
                 openBtn.setOnClickListener(v -> start(Operation.OPEN));
                 openBtn.setEnabled(idle);
                 cardActions.addView(openBtn, new LinearLayout.LayoutParams(0, -2, 1.25f));
+            } else if (!verified && target == ProfileGate.TargetStatus.VERIFIED) {
+                Button connectOpenBtn = UiTheme.createButton(this, "连接并打开 " + activeTarget.label, UiTheme.ButtonStyle.PRIMARY);
+                connectOpenBtn.setTextSize(14f);
+                connectOpenBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+                connectOpenBtn.setSingleLine(true);
+                connectOpenBtn.setOnClickListener(v -> start(Operation.CONNECT_AND_OPEN));
+                connectOpenBtn.setEnabled(idle);
+                cardActions.addView(connectOpenBtn, new LinearLayout.LayoutParams(0, -2, 1.35f));
             } else if (!verified) {
                 Button connectBtn = UiTheme.createButton(this, "连接并检测", UiTheme.ButtonStyle.PRIMARY);
                 connectBtn.setTextSize(14f);
@@ -346,6 +356,10 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
         if (verified || fenced) {
             dangerListAction(controls, "断开当前线路", () -> start(Operation.STOP)).setEnabled(idle);
         }
+        if (route != null && !next.notificationsEnabled()) {
+            listAction(controls, "开启状态栏通知 · 显示出口与一键断开", () ->
+                    PersonalScopeDialogs.requestOrOpenNotificationSettings(this, REQUEST_NOTIFICATIONS)).setEnabled(idle);
+        }
         listAction(controls, "分流范围与 VPN 设置",
                 () -> PersonalScopeDialogs.showScopeDialog(this, this::vpnMessage)).setEnabled(idle);
         UiTheme.trimLastBottomMargin(controls);
@@ -357,6 +371,9 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
         if (running == Operation.LOGIN_BROWSER) return "正在应用登录浏览器分流…";
         if (running == Operation.GOOGLE_LOGIN_ON) return "正在开启 Google 登录分流…";
         if (running == Operation.GOOGLE_LOGIN_OFF) return "正在关闭 Google 登录分流…";
+        if (running == Operation.CONNECT_AND_OPEN) {
+            return "正在连接并核验出口，通过后将自动打开 " + activeTarget.label + "…";
+        }
         if (running == Operation.CHECK || running == Operation.OPEN || running == Operation.FIRST_LOGIN) {
             return "正在检测完整双跳线路…";
         }
@@ -517,6 +534,7 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
                 else if (action == Operation.SWITCH_TARGET) vpn.applyPersonalTargetApp(targetForOp);
                 else if (!foreground || epoch != at) throw new VpnController.Failure("请返回本页再次确认连接。");
                 else if (action == Operation.CHECK) vpn.confirmRouteAfterReview();
+                else if (action == Operation.CONNECT_AND_OPEN) vpn.confirmRouteAndAuthorizeLaunch();
                 else if (action == Operation.LOGIN_BROWSER) vpn.applyPersonalLoginBrowser(browserPackage);
                 else if (action == Operation.GOOGLE_LOGIN_ON) vpn.applyPersonalGoogleLogin(true);
                 else {
@@ -531,9 +549,7 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
             runOnUiThread(() -> {
                 if (generation != operationGeneration || isFinishing() || isDestroyed()) return;
                 running = null;
-                if (result != null && (action == Operation.LOGIN_BROWSER || action == Operation.FIRST_LOGIN
-                        || action == Operation.GOOGLE_LOGIN_ON || action == Operation.GOOGLE_LOGIN_OFF
-                        || action == Operation.SWITCH_TARGET || vpn.personalNetworkEvidence() == null)) {
+                if (result != null) {
                     message = result;
                 } else if (action == Operation.SWITCH_TARGET) {
                     message = vpn.isVerifiedRouteReady()
@@ -550,14 +566,18 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
                             : "已请求 Google 登录分流，等待线路核验。";
                 } else if (action == Operation.GOOGLE_LOGIN_OFF) {
                     message = "Google 登录分流已关闭。";
-                } else if (result == null && (action == Operation.OPEN || action == Operation.FIRST_LOGIN)
-                        && foreground && at == epoch && hasWindowFocus()) {
-                    try {
-                        if (action == Operation.FIRST_LOGIN && !firstLoginReady(browserPackage))
-                            message = "登录浏览器或线路已变化，请重新检查「首次登录浏览器」。";
-                        else profile.launchPersonalTarget(this, targetForOp);
-                    } catch (RuntimeException e) {
-                        message = e.getMessage();
+                } else if (result == null && (action == Operation.OPEN || action == Operation.FIRST_LOGIN
+                        || action == Operation.CONNECT_AND_OPEN)) {
+                    if (foreground && at == epoch && hasWindowFocus()) {
+                        try {
+                            if (action == Operation.FIRST_LOGIN && !firstLoginReady(browserPackage))
+                                message = "登录浏览器或线路已变化，请重新检查「首次登录浏览器」。";
+                            else profile.launchPersonalTarget(this, targetForOp);
+                        } catch (RuntimeException e) {
+                            message = e.getMessage();
+                        }
+                    } else if (action == Operation.CONNECT_AND_OPEN) {
+                        message = "已连接 · 出口已核，可随时打开 " + targetForOp.label + "。";
                     }
                 }
                 render();
@@ -574,8 +594,13 @@ public final class PersonalRouteActivity extends PersonalVpnPage {
         }
     }
 
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_NOTIFICATIONS) render();
+    }
+
     private enum Operation {
-        CHECK, OPEN, FIRST_LOGIN, LOGIN_BROWSER, GOOGLE_LOGIN_ON, GOOGLE_LOGIN_OFF, SWITCH_TARGET, STOP
+        CHECK, OPEN, CONNECT_AND_OPEN, FIRST_LOGIN, LOGIN_BROWSER, GOOGLE_LOGIN_ON, GOOGLE_LOGIN_OFF, SWITCH_TARGET, STOP
     }
 
     private void openPlay(String packageName) {

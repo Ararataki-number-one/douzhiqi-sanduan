@@ -25,6 +25,6 @@ gradle :app:assembleDebug :app:lintDebug
 2. **环境（单应用切换与日常启动）**：在「环境」标签页顶部切换 **`ChatGPT`** 或 **`Gemini`**，一次只放行当前选中的应用：
    - 选 **ChatGPT**：仅放行官方 ChatGPT（`com.openai.chatgpt`）与本应用；
    - 选 **Gemini**：仅放行官方 Google Gemini（`com.google.android.apps.bard`）、其必需宿主 Google 应用（`com.google.android.googlequicksearchbox`）、账号续签所需的 Google Play 服务（`com.google.android.gms`）与本应用。
-   - 点「连接并检测」确认出口已核后，直接点「打开 ChatGPT」或「打开 Gemini」；需要首次登录或 Google 登录时，在下方「登录与分流」按需临时开启「首次登录浏览器」或「Google 登录分流」。
+   - 配置完成后，未连接状态下直接点 **「连接并打开 ChatGPT / Gemini」** 即可单次完成隧道连接、出口 IP 核验并自动拉起目标应用；状态栏通知实时展示当前目标与已核出口 IP，支持点击回到首页或直接一键 **「断开」**。需要首次登录或 Google 登录时，在下方「登录与分流」按需临时开启「首次登录浏览器」或「Google 登录分流」。
 3. **检测（出口 IP、服务探测与 18 秒脱敏诊断）**：在「检测」标签页查看实测公网出口 IP、DNS / HTTPS 耗时、执行「检测 ChatGPT / Gemini 服务」以及「验证码提交诊断」（21 秒提示音逐秒包头元数据与阶段计数，不含载荷、地址、域名或凭据）。
 4. **维护（状态与同签名更新）**：在「维护」标签页查看当前版本与状态、打开系统 VPN / 默认浏览器设置，或点击「版本与更新」通过 [GitHub Releases](https://github.com/Ararataki-number-one/douzhiqi-sanduan/releases) 或本地 APK 完成同签名覆盖升级。

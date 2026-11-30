@@ -11,6 +11,7 @@ import android.widget.TextView;
 
 /** Tab 4 (维护): Personal workspace status, split-tunnel system links, and same-signer updates. */
 public final class PersonalMaintenanceActivity extends ProductPage {
+    private static final int REQUEST_NOTIFICATIONS = 73;
     private VpnController vpn;
     private WorkspaceNav.DockHost dockHost;
     private LinearLayout body;
@@ -104,6 +105,9 @@ public final class PersonalMaintenanceActivity extends ProductPage {
         // Card 3: System & Split-Tunnel Shortcuts
         LinearLayout system = card(body);
         UiTheme.sectionTitle(this, system, "系统与分流设置");
+        boolean notificationsOn = PersonalScopeDialogs.notificationsEnabled(this);
+        listAction(system, "状态栏通知 · " + (notificationsOn ? "已开启" : "未开启"), () ->
+                PersonalScopeDialogs.requestOrOpenNotificationSettings(this, REQUEST_NOTIFICATIONS));
         listAction(system, "分流范围与 VPN 设置", () ->
                 PersonalScopeDialogs.showScopeDialog(this, null));
         externalAction(system, "Android VPN 设置", () ->
@@ -112,6 +116,11 @@ public final class PersonalMaintenanceActivity extends ProductPage {
                 PersonalScopeDialogs.openSystemSettings(this,
                         new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS), null));
         UiTheme.trimLastBottomMargin(system);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_NOTIFICATIONS) render();
     }
 
     private String installedVersionChip() {
